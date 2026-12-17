@@ -1,13 +1,33 @@
 using System.Text;
+using System.Security.Claims;
+using System.Text.Json;
 using EnterpriseSaaS.Api.Data;
 using EnterpriseSaaS.Api.Security;
 using EnterpriseSaaS.Api.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 12 * 1024 * 1024);
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = 11 * 1024 * 1024);
+if (!builder.Environment.IsDevelopment())
+{
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+        // Production API is internal-only and reachable through the Nginx reverse proxy.
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+    });
+}
 var connectionString = builder.Configuration.GetConnectionString("Database")
     ?? builder.Configuration["DATABASE_URL"]
     ?? "Host=localhost;Port=5432;Database=saas_platform;Username=saas_app;Password=local-only-change-me";
@@ -21,11 +41,22 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connect
     // The initial migration is an idempotent SQL bridge for the original EnsureCreated schema.
     // Keep EF's model-diff diagnostic visible without blocking that explicit migration.
     .ConfigureWarnings(warnings => warnings.Log(RelationalEventId.PendingModelChangesWarning)));
+var dataProtectionKeysPath = builder.Configuration["DATA_PROTECTION_KEYS_PATH"];
+if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
+{
+    Directory.CreateDirectory(dataProtectionKeysPath);
+    builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+}
+
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, TenantContext>();
 builder.Services.AddScoped<IWorkspaceService, WorkspaceService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<TenantService>();
+builder.Services.AddScoped<AnalyticsService>();
+builder.Services.AddScoped<EntitlementService>();
+builder.Services.AddScoped<LocalFileStorageService>();
+builder.Services.AddHttpClient<StripeBillingService>();
 builder.Services.AddHttpClient<IEmailSender, ResendEmailSender>();
 builder.Services.AddSingleton<RedisRateLimitStore>();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -40,6 +71,44 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
         ClockSkew = TimeSpan.FromSeconds(30)
     });
+
+var oidcAuthority = builder.Configuration["OIDC_AUTHORITY"];
+var oidcClientId = builder.Configuration["OIDC_CLIENT_ID"];
+var oidcClientSecret = builder.Configuration["OIDC_CLIENT_SECRET"];
+var ssoEnabled = !string.IsNullOrWhiteSpace(oidcAuthority) && !string.IsNullOrWhiteSpace(oidcClientId) && !string.IsNullOrWhiteSpace(oidcClientSecret);
+if (ssoEnabled)
+{
+    builder.Services.AddAuthentication()
+        .AddCookie("sso-cookie", options =>
+        {
+            options.Cookie.Name = "northstar.sso";
+            options.Cookie.HttpOnly = true;
+            options.Cookie.SameSite = SameSiteMode.Lax;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            options.ExpireTimeSpan = TimeSpan.FromMinutes(10);
+        })
+        .AddOpenIdConnect("oidc", options =>
+        {
+            options.Authority = oidcAuthority!;
+            options.ClientId = oidcClientId!;
+            options.ClientSecret = oidcClientSecret!;
+            options.SignInScheme = "sso-cookie";
+            options.ResponseType = "code";
+            options.GetClaimsFromUserInfoEndpoint = true;
+            options.SaveTokens = false;
+            options.Scope.Add("email");
+            options.Scope.Add("profile");
+            options.ClaimActions.MapUniqueJsonKey(ClaimTypes.Email, "email");
+            options.ClaimActions.MapUniqueJsonKey("email_verified", "email_verified");
+            options.TokenValidationParameters.NameClaimType = "name";
+        });
+    builder.Services.AddAuthorization(options => options.AddPolicy("SsoCookie", policy =>
+    {
+        policy.AddAuthenticationSchemes("sso-cookie");
+        policy.RequireAuthenticatedUser();
+    }));
+}
+
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("WorkspaceAdmin", policy => policy.RequireAuthenticatedUser().RequireRole("Owner", "Admin"));
@@ -61,6 +130,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync();
 }
 
+app.UseForwardedHeaders();
 app.UseExceptionHandler(handler => handler.Run(async context =>
 {
     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
@@ -72,8 +142,64 @@ app.UseMiddleware<AuthRateLimitMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/", () => Results.Ok(new { name = "Enterprise SaaS Platform API", version = "1.1.0" }));
+app.MapGet("/", () => Results.Ok(new { name = "Enterprise SaaS Platform API", version = "2.0.0" }));
+app.MapGet("/api/v1/billing/plans", () => Results.Ok(StripeBillingService.Plans));
+app.MapPost("/api/v1/billing/webhook", async (HttpRequest request, StripeBillingService billing, CancellationToken ct) =>
+{
+    using var reader = new StreamReader(request.Body);
+    var payload = await reader.ReadToEndAsync(ct);
+    var signature = request.Headers["Stripe-Signature"].FirstOrDefault();
+    try
+    {
+        return await billing.HandleWebhookAsync(payload, signature, ct)
+            ? Results.Ok(new { received = true })
+            : Results.Unauthorized();
+    }
+    catch (InvalidOperationException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
 app.MapHealthChecks("/health");
+
+app.MapGet("/api/v1/analytics/summary", async (int? days, ITenantContext context, AnalyticsService analytics, CancellationToken ct) =>
+    Results.Ok(await analytics.GetSummaryAsync(context.TenantId, days ?? 30, ct)))
+    .RequireAuthorization("TenantAdmin");
+
+app.MapGet("/api/v1/files", async (ITenantContext context, LocalFileStorageService files, CancellationToken ct) =>
+    Results.Ok(await files.ListAsync(context.TenantId, ct)))
+    .RequireAuthorization();
+
+app.MapPost("/api/v1/files", async (HttpRequest request, ITenantContext context, EntitlementService entitlements, LocalFileStorageService files, CancellationToken ct) =>
+{
+    if (!request.HasFormContentType)
+        return Results.BadRequest(new { message = "Upload must use multipart/form-data with a file field named 'file'." });
+    var form = await request.ReadFormAsync(ct);
+    var file = form.Files.GetFile("file");
+    if (file is null)
+        return Results.BadRequest(new { message = "Select a file to upload." });
+    try
+    {
+        await entitlements.EnsureCanUploadAsync(context.TenantId, file.Length, ct);
+        return Results.Created("/api/v1/files", await files.UploadAsync(context.TenantId, context.UserId, file, ct));
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { message = exception.Message });
+    }
+}).RequireAuthorization();
+
+app.MapGet("/api/v1/files/{id:guid}", async (Guid id, ITenantContext context, LocalFileStorageService files, CancellationToken ct) =>
+{
+    var stored = await files.OpenAsync(context.TenantId, id, ct);
+    return stored is null
+        ? Results.NotFound()
+        : Results.File(stored.Value.Stream, stored.Value.Metadata.ContentType, stored.Value.Metadata.OriginalName, enableRangeProcessing: true);
+}).RequireAuthorization();
+
+app.MapDelete("/api/v1/files/{id:guid}", async (Guid id, ITenantContext context, LocalFileStorageService files, CancellationToken ct) =>
+    await files.DeleteAsync(context.TenantId, context.UserId, id, ct) ? Results.NoContent() : Results.NotFound())
+    .RequireAuthorization("WorkspaceAdmin");
 
 var auth = app.MapGroup("/api/v1/auth");
 auth.MapPost("/register", async (RegisterRequest request, AuthService service, CancellationToken ct) =>
@@ -133,11 +259,22 @@ auth.MapPost("/password/reset", async (PasswordResetRequest request, AuthService
         ? Results.Ok(new { message = "Password changed. Sign in with your new password." })
         : Results.BadRequest(new { message = "The password reset link is invalid or has expired." });
 });
-auth.MapPost("/invitations/accept", async (InvitationAcceptanceRequest request, AuthService service, CancellationToken ct) =>
+auth.MapPost("/invitations/accept", async (InvitationAcceptanceRequest request, AuthService service, EntitlementService entitlements, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(request.FullName) || request.FullName.Length > 120 ||
         request.Password is null || request.Password.Length < 12 || string.IsNullOrWhiteSpace(request.Token))
         return Results.BadRequest(new { message = "A name, invitation token and password of at least 12 characters are required." });
+    var tenantId = await service.FindValidInvitationTenantIdAsync(request.Token, ct);
+    if (tenantId is null)
+        return Results.BadRequest(new { message = "The invitation is invalid, expired, or already accepted." });
+    try
+    {
+        await entitlements.EnsureCanAcceptInvitationAsync(tenantId.Value, ct);
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { message = exception.Message });
+    }
     var result = await service.AcceptInvitationAsync(request, ct);
     return result is null
         ? Results.BadRequest(new { message = "The invitation is invalid, expired, already accepted, or the email is already registered." })
@@ -159,14 +296,19 @@ app.MapGet("/api/v1/workspaces/{id:guid}", async (Guid id, IWorkspaceService ser
     var result = await service.GetWorkspaceAsync(id, ct);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireAuthorization();
-app.MapPost("/api/v1/workspaces", async (CreateWorkspaceRequest request, IWorkspaceService service, CancellationToken ct) =>
+app.MapPost("/api/v1/workspaces", async (CreateWorkspaceRequest request, ITenantContext context, EntitlementService entitlements, IWorkspaceService service, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120)
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["name"] = ["Name is required and must be at most 120 characters."] });
     try
     {
+        await entitlements.EnsureCanAddWorkspaceAsync(context.TenantId, ct);
         var workspace = await service.CreateWorkspaceAsync(request.Name.Trim(), ct);
         return Results.Created("/api/v1/workspaces/" + workspace.Id, workspace);
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { message = exception.Message });
     }
     catch (DbUpdateException)
     {
@@ -192,6 +334,32 @@ app.MapDelete("/api/v1/workspaces/{id:guid}", async (Guid id, IWorkspaceService 
     .RequireAuthorization("WorkspaceAdmin");
 
 var tenant = app.MapGroup("/api/v1/tenant").RequireAuthorization();
+tenant.MapGet("/billing", async (ITenantContext context, StripeBillingService billing, CancellationToken ct) =>
+    Results.Ok(await billing.GetOverviewAsync(context.TenantId, ct)));
+tenant.MapPost("/billing/checkout", async (BillingCheckoutRequest request, ITenantContext context, ClaimsPrincipal user, StripeBillingService billing, CancellationToken ct) =>
+{
+    var email = user.FindFirst(ClaimTypes.Email)?.Value ?? user.FindFirst("email")?.Value ?? string.Empty;
+    try
+    {
+        var url = await billing.CreateCheckoutAsync(context.TenantId, email, request.PlanKey, ct);
+        return Results.Ok(new { url });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { message = exception.Message });
+    }
+}).RequireAuthorization("TenantOwner");
+tenant.MapPost("/billing/portal", async (ITenantContext context, StripeBillingService billing, CancellationToken ct) =>
+{
+    try
+    {
+        return Results.Ok(new { url = await billing.CreatePortalAsync(context.TenantId, ct) });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { message = exception.Message });
+    }
+}).RequireAuthorization("TenantOwner");
 tenant.MapGet("/", async (ITenantContext context, TenantService service, CancellationToken ct) =>
 {
     var result = await service.GetTenantAsync(context.TenantId, ct);
@@ -207,10 +375,12 @@ tenant.MapPatch("/", async (TenantUpdateRequest request, ITenantContext context,
 }).RequireAuthorization("TenantOwner");
 tenant.MapGet("/members", async (ITenantContext context, TenantService service, CancellationToken ct) =>
     Results.Ok(await service.GetMembersAsync(context.TenantId, ct))).RequireAuthorization("TenantAdmin");
-tenant.MapPost("/invitations", async (InvitationRequest request, ITenantContext context, TenantService service, CancellationToken ct) =>
+tenant.MapPost("/invitations", async (InvitationRequest request, ITenantContext context, EntitlementService entitlements, TenantService service, CancellationToken ct) =>
 {
     if (string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 254)
         return Results.BadRequest(new { message = "A valid email address is required." });
+    try { await entitlements.EnsureCanAddMemberAsync(context.TenantId, ct); }
+    catch (InvalidOperationException exception) { return Results.BadRequest(new { message = exception.Message }); }
     var invitation = await service.InviteAsync(context.TenantId, context.UserId, context.Role, request.Email, request.Role, ct);
     return invitation is null
         ? Results.Conflict(new { message = "The email is already registered, the role is invalid, or your role cannot invite this account type." })
@@ -230,6 +400,40 @@ tenant.MapGet("/audit", async (int? take, ITenantContext context, TenantService 
     Results.Ok(await service.GetAuditEventsAsync(context.TenantId, take ?? 50, ct)))
     .RequireAuthorization("TenantAdmin");
 
+if (ssoEnabled)
+{
+    auth.MapGet("/sso/start", () => Results.Challenge(
+        new AuthenticationProperties { RedirectUri = "/api/v1/auth/sso/callback" },
+        new[] { "oidc" }));
+    auth.MapGet("/sso/callback", async (HttpContext context, AuthService service, IConfiguration config, CancellationToken ct) =>
+    {
+        var email = context.User.FindFirst(ClaimTypes.Email)?.Value ?? context.User.FindFirst("email")?.Value;
+        var emailVerified = context.User.FindFirst("email_verified")?.Value;
+        if (string.IsNullOrWhiteSpace(email) || !string.Equals(emailVerified, "true", StringComparison.OrdinalIgnoreCase))
+            return Results.Problem(statusCode: 403, title: "The identity provider must return a verified email address.");
+        var session = await service.LoginWithExternalIdentityAsync(email, ct);
+        await context.SignOutAsync("sso-cookie");
+        if (session is null)
+            return Results.Problem(statusCode: 403, title: "This SSO identity is not linked to an active, verified organization account.");
+        var encoded = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(session)));
+        var baseUrl = (config["PUBLIC_WEB_URL"] ?? "http://localhost:5173").TrimEnd('/');
+        return Results.Redirect(baseUrl + "/#sso=" + encoded);
+    }).RequireAuthorization("SsoCookie");
+}
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.Use(async (context, next) =>
+    {
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers["X-Frame-Options"] = "DENY";
+        context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+        context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
+        await next();
+    });
+}
+
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -247,3 +451,4 @@ public sealed record PasswordResetRequest(string Token, string Password);
 public sealed record InvitationRequest(string Email, string Role);
 public sealed record MemberRoleRequest(string Role);
 public sealed record TenantUpdateRequest(string Name);
+public sealed record BillingCheckoutRequest(string PlanKey);

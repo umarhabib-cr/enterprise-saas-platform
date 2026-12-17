@@ -11,6 +11,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<TenantInvitation> TenantInvitations => Set<TenantInvitation>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<Subscription> Subscriptions => Set<Subscription>();
+    public DbSet<StoredFile> StoredFiles => Set<StoredFile>();
+    public DbSet<StripeEventReceipt> StripeEventReceipts => Set<StripeEventReceipt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -49,6 +52,32 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         invitation.HasIndex(x => x.TokenHash).IsUnique();
         invitation.HasIndex(x => new { x.TenantId, x.Email });
         invitation.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+
+        var subscription = modelBuilder.Entity<Subscription>();
+        subscription.HasKey(x => x.Id);
+        subscription.Property(x => x.PlanKey).HasMaxLength(40).IsRequired();
+        subscription.Property(x => x.Status).HasMaxLength(40).IsRequired();
+        subscription.Property(x => x.StripeCustomerId).HasMaxLength(100);
+        subscription.Property(x => x.StripeSubscriptionId).HasMaxLength(100);
+        subscription.HasIndex(x => x.TenantId).IsUnique();
+        subscription.HasIndex(x => x.StripeCustomerId);
+        subscription.HasIndex(x => x.StripeSubscriptionId);
+        subscription.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+
+        var storedFile = modelBuilder.Entity<StoredFile>();
+        storedFile.HasKey(x => x.Id);
+        storedFile.Property(x => x.OriginalName).HasMaxLength(180).IsRequired();
+        storedFile.Property(x => x.StorageName).HasMaxLength(80).IsRequired();
+        storedFile.Property(x => x.ContentType).HasMaxLength(100).IsRequired();
+        storedFile.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
+        storedFile.HasIndex(x => new { x.TenantId, x.CreatedAt });
+        storedFile.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+
+        var stripeReceipt = modelBuilder.Entity<StripeEventReceipt>();
+        stripeReceipt.HasKey(x => x.Id);
+        stripeReceipt.Property(x => x.EventId).HasMaxLength(100).IsRequired();
+        stripeReceipt.Property(x => x.EventType).HasMaxLength(120).IsRequired();
+        stripeReceipt.HasIndex(x => x.EventId).IsUnique();
 
         var audit = modelBuilder.Entity<AuditEvent>();
         audit.HasKey(x => x.Id);

@@ -12,3 +12,7 @@
 coverage/
 TestResults/
 .DS_Store
+
+# Local uploads and secrets
+storage/
+**/storage/

@@ -1,15 +1,30 @@
 import { FormEvent, useEffect, useState } from "react";
+import { formatBytes } from "./format";
 
 type Workspace = { id: string; name: string; createdAt: string };
 type Member = { id: string; email: string; fullName: string; role: string; createdAt: string; lastLoginAt?: string | null };
 type AuditEvent = { id: string; action: string; entityType: string; entityId?: string | null; details?: string | null; createdAt: string };
 type Session = { accessToken: string; expiresAt: string; refreshToken: string; refreshTokenExpiresAt: string; email: string; fullName: string; role: string; tenantId: string };
+type AnalyticsSummary = { members: number; workspaces: number; pendingInvitations: number; files: number; storageBytes: number; eventsLast30Days: number; planKey: string; subscriptionStatus: string; currentPeriodEnd?: string | null; dailyUsage: Array<{ date: string; workspacesCreated: number; membersJoined: number; filesUploaded: number; fileBytes: number }> };
+type StoredFile = { id: string; originalName: string; contentType: string; sizeBytes: number; sha256: string; createdAt: string };
+type BillingPlan = { key: string; name: string; description: string; priceLabel: string; maxMembers: number; maxWorkspaces: number; storageBytes: number };
+type BillingOverview = { planKey: string; status: string; stripeCustomerId?: string | null; currentPeriodEnd?: string | null; cancelAtPeriodEnd: boolean };
 type AuthMode = "login" | "register" | "forgot" | "reset" | "invite";
 const API = import.meta.env.VITE_API_URL ?? "http://localhost:8080";
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(() => {
     try {
+      const ssoPayload = new URLSearchParams(window.location.hash.slice(1)).get("sso");
+      if (ssoPayload) {
+        const normalized = ssoPayload.replace(/-/g, "+").replace(/_/g, "/");
+        const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
+        const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+        const ssoSession = JSON.parse(new TextDecoder().decode(bytes)) as Session;
+        sessionStorage.setItem("saas-session", JSON.stringify(ssoSession));
+        window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+        return ssoSession;
+      }
       const raw = sessionStorage.getItem("saas-session");
       return raw ? JSON.parse(raw) as Session : null;
     } catch {
@@ -37,6 +52,11 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [storedFiles, setStoredFiles] = useState<StoredFile[]>([]);
+  const [billingPlans, setBillingPlans] = useState<BillingPlan[]>([]);
+  const [billing, setBilling] = useState<BillingOverview | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [newWorkspace, setNewWorkspace] = useState("");
   const [editingWorkspace, setEditingWorkspace] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
@@ -47,7 +67,7 @@ export default function App() {
 
   async function apiRequest<T>(path: string, init: RequestInit = {}, allowRefresh = true): Promise<T> {
     const headers = new Headers(init.headers);
-    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (session?.accessToken) headers.set("Authorization", "Bearer " + session.accessToken);
     let response = await fetch(API + path, { ...init, headers });
 
@@ -97,7 +117,20 @@ export default function App() {
       setMembers([]);
       setAudit([]);
     }
+    try { setAnalytics(await apiRequest<AnalyticsSummary>("/api/v1/analytics/summary?days=30")); } catch { setAnalytics(null); }
+    try { setStoredFiles(await apiRequest<StoredFile[]>("/api/v1/files")); } catch { setStoredFiles([]); }
+    try { setBilling(await apiRequest<BillingOverview>("/api/v1/tenant/billing")); } catch { setBilling(null); }
   }
+
+  useEffect(() => {
+    fetch(API + "/api/v1/billing/plans").then(response => response.ok ? response.json() as Promise<BillingPlan[]> : []).then(setBillingPlans).catch(() => setBillingPlans([]));
+  }, []);
+
+  useEffect(() => {
+    const billingResult = new URLSearchParams(window.location.search).get("billing");
+    if (billingResult === "success") setNotice("Payment submitted. Your plan will update after Stripe confirms the subscription.");
+    if (billingResult === "cancelled") setNotice("Checkout was cancelled. No plan change was made.");
+  }, []);
 
   useEffect(() => {
     fetch(API + "/health")
@@ -292,6 +325,101 @@ export default function App() {
     }
   }
 
+  async function startCheckout(planKey: string) {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiRequest<{ url: string }>("/api/v1/tenant/billing/checkout", {
+        method: "POST", body: JSON.stringify({ planKey })
+      });
+      window.location.assign(result.url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start checkout.");
+      setBusy(false);
+    }
+  }
+
+  async function openBillingPortal() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiRequest<{ url: string }>("/api/v1/tenant/billing/portal", { method: "POST" });
+      window.location.assign(result.url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not open billing settings.");
+      setBusy(false);
+    }
+  }
+
+  async function uploadSelectedFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const input = event.currentTarget.elements.namedItem("file") as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    setUploading(true);
+    setError("");
+    try {
+      await apiRequest<StoredFile>("/api/v1/files", { method: "POST", body: form });
+      if (input) input.value = "";
+      setNotice("File uploaded successfully.");
+      setStoredFiles(await apiRequest<StoredFile[]>("/api/v1/files"));
+      setAnalytics(await apiRequest<AnalyticsSummary>("/api/v1/analytics/summary?days=30"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "File upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function downloadStoredFile(file: StoredFile) {
+    try {
+      let accessToken = session?.accessToken ?? "";
+      let response = await fetch(API + "/api/v1/files/" + file.id, {
+        headers: { Authorization: "Bearer " + accessToken }
+      });
+      if (response.status === 401 && session?.refreshToken) {
+        const refreshed = await fetch(API + "/api/v1/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken: session.refreshToken })
+        });
+        if (!refreshed.ok) throw new Error("Your session expired. Please sign in again.");
+        const nextSession = await refreshed.json() as Session;
+        sessionStorage.setItem("saas-session", JSON.stringify(nextSession));
+        setSession(nextSession);
+        accessToken = nextSession.accessToken;
+        response = await fetch(API + "/api/v1/files/" + file.id, {
+          headers: { Authorization: "Bearer " + accessToken }
+        });
+      }
+      if (!response.ok) throw new Error("Download failed.");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = file.originalName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not download the file.");
+    }
+  }
+
+  async function deleteStoredFile(file: StoredFile) {
+    if (!window.confirm("Delete " + file.originalName + "?")) return;
+    try {
+      await apiRequest("/api/v1/files/" + file.id, { method: "DELETE" });
+      setStoredFiles(await apiRequest<StoredFile[]>("/api/v1/files"));
+      setAnalytics(await apiRequest<AnalyticsSummary>("/api/v1/analytics/summary?days=30"));
+      setNotice("File deleted.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete the file.");
+    }
+  }
+
   async function resendVerification() {
     if (!email.trim()) {
       setError("Enter your email address first.");
@@ -371,6 +499,7 @@ export default function App() {
             </>}
             <button className="primary full-width" disabled={busy || ((mode === "reset" || mode === "invite") && !flowToken)}>{busy ? "Please wait..." : submitLabel}</button>
           </form>
+              {mode === "login" && import.meta.env.VITE_SSO_ENABLED === "true" && <button type="button" className="secondary full-width sso-button" onClick={() => window.location.assign(API + "/api/v1/auth/sso/start")}>Continue with Single Sign-On</button>}
           <div className="auth-switch">
             {(mode === "login" || mode === "forgot") && <span>Don't have an organization? <button onClick={() => switchMode("register")}>Create one</button></span>}
             {(mode === "register" || mode === "forgot" || mode === "reset") && <span>Already have an account? <button onClick={() => switchMode("login")}>Sign in</button></span>}
@@ -389,6 +518,9 @@ export default function App() {
       <a className="nav-item active" href="#overview">◫ <span>Overview</span></a>
       <a className="nav-item" href="#workspaces">▦ <span>Workspaces</span></a>
       <a className="nav-item" href="#members">♙ <span>Members</span></a>
+      <a className="nav-item" href="#analytics">▥ <span>Analytics</span></a>
+      <a className="nav-item" href="#billing">◇ <span>Billing</span></a>
+      <a className="nav-item" href="#files">▤ <span>Files</span></a>
       <a className="nav-item" href="#activity">◷ <span>Activity</span></a>
       <div className="sidebar-bottom"><div className="avatar">{session.fullName.slice(0, 2).toUpperCase()}</div><div><strong>{session.fullName}</strong><small>{session.role}</small></div></div>
     </aside>
@@ -405,6 +537,31 @@ export default function App() {
         <article className="metric"><span>Organization ID</span><strong className="metric-id">{session.tenantId.slice(0, 8)}…</strong><small>Tenant-scoped account</small></article>
         <article className="metric"><span>Workspaces</span><strong>{workspaces.length}</strong><small>In this organization</small></article>
         <article className="metric"><span>Members</span><strong>{members.length || "—"}</strong><small>Active accounts</small></article>
+      </section>
+
+      {analytics && <section className="metrics analytics-metrics">
+        <article className="metric"><span>Pending invitations</span><strong>{analytics.pendingInvitations}</strong><small>Awaiting acceptance</small></article>
+        <article className="metric"><span>Files stored</span><strong>{analytics.files}</strong><small>{(analytics.storageBytes / (1024 * 1024)).toFixed(1)} MB used</small></article>
+        <article className="metric"><span>Events (30 days)</span><strong>{analytics.eventsLast30Days}</strong><small>Organization activity</small></article>
+        <article className="metric"><span>Current plan</span><strong className="metric-text">{analytics.planKey.toUpperCase()}</strong><small>{analytics.subscriptionStatus}</small></article>
+      </section>}
+
+      <section className="panel" id="analytics">
+        <div className="panel-heading"><div><h2>Usage analytics</h2><p>Daily organization activity over the latest 30 days.</p></div></div>
+        {analytics?.dailyUsage?.length ? <div className="usage-grid">{analytics.dailyUsage.slice(-14).map(day => <div className="usage-day" key={day.date}><span>{new Date(day.date).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })}</span><strong>{day.workspacesCreated + day.membersJoined + day.filesUploaded}</strong><small>{day.workspacesCreated} workspaces · {day.membersJoined} members · {day.filesUploaded} files</small></div>)}</div> : <div className="empty compact"><strong>Analytics will appear as your team uses the platform.</strong></div>}
+      </section>
+
+      <section className="panel" id="billing">
+        <div className="panel-heading"><div><h2>Plan and billing</h2><p>Plan limits are enforced for members, workspaces and file storage.</p></div></div>
+        <div className="billing-current"><div><span>Active plan</span><strong>{(billing?.planKey ?? analytics?.planKey ?? "free").toUpperCase()}</strong><small>Status: {billing?.status ?? analytics?.subscriptionStatus ?? "active"}{billing?.currentPeriodEnd ? " · Renews/ends " + new Date(billing.currentPeriodEnd).toLocaleDateString() : ""}</small></div>{session.role === "Owner" && billing?.stripeCustomerId && <button className="secondary" onClick={() => void openBillingPortal()} disabled={busy}>Manage billing</button>}</div>
+        <div className="plan-grid">{billingPlans.map(plan => <article className={"plan-card " + ((billing?.planKey ?? "free") === plan.key ? "selected" : "")} key={plan.key}><span className="eyebrow">{plan.key.toUpperCase()}</span><h3>{plan.name}</h3><p>{plan.description}</p><strong>{plan.priceLabel}</strong><small>{plan.maxMembers} members · {plan.maxWorkspaces} workspaces · {(plan.storageBytes / (1024 * 1024 * 1024)).toFixed(plan.storageBytes < 1024 * 1024 * 1024 ? 2 : 0)} GB storage</small>{session.role === "Owner" && plan.key !== "free" && <button className="primary" disabled={busy || (billing?.planKey === plan.key && billing.status === "active")} onClick={() => void startCheckout(plan.key)}>{billing?.planKey === plan.key ? "Current plan" : "Choose plan"}</button>}{(billing?.planKey ?? "free") === plan.key && <span className="current-plan">Current</span>}</article>)}</div>
+        <p className="billing-note">Paid checkout and subscription changes require Stripe API keys and configured price IDs. Local plan limits still apply to the Free tier.</p>
+      </section>
+
+      <section className="panel" id="files">
+        <div className="panel-heading"><div><h2>File library</h2><p>Tenant-isolated documents and assets. PDF, PNG, JPG, WEBP, TXT and CSV up to 10 MB each.</p></div></div>
+        <form className="upload-form" onSubmit={uploadSelectedFile}><input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv" required /><button className="primary" disabled={uploading}>{uploading ? "Uploading..." : "Upload file"}</button></form>
+        {storedFiles.length ? <div className="file-list">{storedFiles.map(file => <div className="file-row" key={file.id}><div className="file-icon">▤</div><div className="file-info"><strong>{file.originalName}</strong><small>{(file.sizeBytes / 1024).toFixed(1)} KB · {new Date(file.createdAt).toLocaleDateString()}</small></div><div className="row-actions"><button className="mini-action" onClick={() => void downloadStoredFile(file)}>Download</button>{["Owner", "Admin"].includes(session.role) && <button className="mini-action danger" onClick={() => void deleteStoredFile(file)}>Delete</button>}</div></div>)}</div> : <div className="empty compact"><strong>No files uploaded yet</strong></div>}
       </section>
 
       <section className="panel" id="workspaces">

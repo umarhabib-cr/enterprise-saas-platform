@@ -4,3 +4,36 @@
 
 .auth-links{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 @media(max-width:420px){.auth-links{align-items:flex-start;flex-direction:column}.auth-main{padding:14px}}
+
+/* Billing, usage insights, and tenant file library */
+.analytics-metrics{margin-top:-3px}
+.usage-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.usage-day{display:flex;min-width:0;flex-direction:column;gap:7px;padding:11px 9px;background:#11161c;border:1px solid #2b3540;border-radius:8px}
+.usage-day span{font-size:10px;color:#8793a2}
+.usage-day strong{font-size:21px;color:#edf1f6}
+.usage-day small{font-size:9px;line-height:1.45;color:#778494}
+.billing-current{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:15px;background:#11161c;border:1px solid #2d3743;border-radius:9px;margin-bottom:15px}
+.billing-current>div{display:flex;flex-direction:column;gap:4px}
+.billing-current span,.billing-current small{font-size:10px;color:#8893a2}
+.billing-current strong{font-size:20px;letter-spacing:.5px;color:#e5ebf3}
+.plan-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px}
+.plan-card{position:relative;display:flex;flex-direction:column;gap:9px;min-width:0;padding:16px;background:#11161c;border:1px solid #303a46;border-radius:9px}
+.plan-card.selected{border-color:#8c9db0;box-shadow:inset 0 0 0 1px #8c9db0}
+.plan-card h3{font-size:17px;margin:0;color:#e4eaf1}
+.plan-card p{font-size:11px;color:#8e99a7;margin:0;min-height:30px}
+.plan-card>strong{font-size:20px;color:#f1f4f8}
+.plan-card>small{font-size:10px;line-height:1.5;color:#8e99a7;min-height:30px}
+.plan-card .primary{margin-top:auto}
+.current-plan{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#9bd9c4}
+.billing-note{font-size:10px;line-height:1.6;color:#758292;margin:14px 0 0}
+.upload-form{display:flex;align-items:center;gap:10px;margin:8px 0 17px;padding:12px;background:#11161c;border:1px dashed #3b4653;border-radius:8px}
+.upload-form input{min-width:0;flex:1;color:#aeb8c5;font-size:11px}
+.upload-form input::file-selector-button{background:#2a3541;color:#dbe4ee;border:1px solid #485666;border-radius:6px;padding:7px 10px;margin-right:10px;cursor:pointer}
+.file-row{display:flex;align-items:center;gap:11px;padding:12px 2px;border-top:1px solid #29313b}
+.file-icon{display:grid;place-items:center;width:34px;height:34px;flex:0 0 34px;border-radius:8px;background:#252e39;color:#d3dce7}
+.file-info{display:flex;flex-direction:column;gap:4px;min-width:0}
+.file-info strong{font-size:12px;color:#e1e6ed;overflow-wrap:anywhere}
+.file-info small{font-size:10px;color:#7f8998}
+.sso-button{margin-top:12px;width:100%}
+@media(max-width:1050px){.usage-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:760px){.plan-grid{grid-template-columns:1fr}.usage-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.billing-current{align-items:flex-start;flex-direction:column}.upload-form{align-items:stretch;flex-direction:column}.file-row{flex-wrap:wrap}.file-row .row-actions{width:100%;margin-left:45px;justify-content:flex-start}}

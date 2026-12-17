@@ -31,21 +31,32 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
+      - name: Install dependencies
+        run: npm install
       - name: Production build
         run: npm run build
+      - name: Frontend unit tests
+        run: npm run test
 
   compose-smoke:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Compose configuration
+      - name: Validate Development Compose
         run: |
           cp .env.example .env
           docker compose config --quiet
-      - name: Build and start services
+      - name: Validate Production Compose
+        run: |
+          RESEND_API_KEY=ci_placeholder_key EMAIL_FROM='Northstar CI <ci@example.test>' \
+            docker compose -f compose.production.yml config --quiet
+      - name: Build Production images
+        run: |
+          RESEND_API_KEY=ci_placeholder_key EMAIL_FROM='Northstar CI <ci@example.test>' \
+            docker compose -f compose.production.yml build
+      - name: Build and start Development services
         run: docker compose up --build -d
-      - name: Wait for API health (including database migration)
+      - name: Wait for API health
         run: |
           ready=0
           for attempt in $(seq 1 60); do
@@ -60,6 +71,15 @@ jobs:
             docker compose logs --no-color api postgres redis
             exit 1
           fi
+      - name: Verify all schema migrations were applied
+        run: |
+          count=$(docker compose exec -T postgres psql -U saas_app -d saas_platform -Atc 'SELECT COUNT(*) FROM "__EFMigrationsHistory";')
+          echo "Applied migrations: $count"
+          test "$count" -ge 2
+      - name: Verify API and plan endpoint
+        run: |
+          curl --fail --silent http://localhost:8080/ > /dev/null
+          curl --fail --silent http://localhost:8080/api/v1/billing/plans | grep -q '"key":"free"'
       - name: Verify dashboard is served
         run: curl --fail --silent http://localhost:5173/ > /dev/null
       - name: Show Compose logs on failure

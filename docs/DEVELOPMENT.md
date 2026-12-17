@@ -4,12 +4,10 @@
 
 - .NET SDK 10.0.100 or a later feature-band accepted by global.json.
 - Node.js 22 and npm.
-- PostgreSQL; Redis is optional for local work.
-- Docker Compose v2 for container workflows.
+- Docker Compose v2.
+- PostgreSQL and Redis are provided by Compose; Redis can fall back to process-local rate-limit counters when unavailable.
 
 ## API build and tests
-
-From the repository root:
 
 ~~~bash
 dotnet restore src/api/EnterpriseSaaS.Api.csproj
@@ -17,25 +15,24 @@ dotnet build src/api/EnterpriseSaaS.Api.csproj --configuration Release
 dotnet test tests/api.tests/EnterpriseSaaS.Api.Tests.csproj --configuration Release
 ~~~
 
-Current unit tests cover tenant-scoped workspace listing, missing tenant context, tenant assignment during creation, cross-tenant detail isolation, update behavior, and cross-tenant delete protection.
+Tests cover workspace tenant isolation/CRUD behavior, account verification/invitation flows, verified-user SSO account matching, Stripe HMAC signatures, plan entitlements, and tenant-scoped analytics. PostgreSQL migration, HTTP authorization, and full webhook/database integration coverage should continue to expand.
 
-Additional tests are still needed for auth token lifecycle, invitation expiry/reuse, every role boundary, rate limits, and PostgreSQL migration behavior.
-
-## Frontend
+## Frontend build and tests
 
 ~~~bash
 cd src/web
 npm install
 npm run build
+npm run test
 ~~~
 
-The build runs TypeScript compilation and Vite production bundling. Browser/component test coverage still needs to be added.
+The Vitest suite includes formatting helper tests. Add component and browser E2E coverage for user flows before production release.
 
 ## Migrations
 
-The API applies migrations on startup. The initial migration creates tenants, users, workspaces, refresh tokens, invitations, and audit events, and adds verification/reset/last-login columns to users. It supports a clean database and the earlier portfolio schema. New schema changes should be committed as EF migrations with an updated model snapshot. Review generated SQL before applying to valuable databases.
+The API applies EF Core migrations at startup with Database.MigrateAsync(). The first migration bridges the original portfolio schema; the next adds subscription, file metadata, and Stripe event receipt tables. Keep the model snapshot synchronized when generating future migrations. Review SQL before applying migrations to valuable databases.
 
-## Docker Compose
+## Development Compose
 
 ~~~bash
 cp .env.example .env
@@ -43,27 +40,39 @@ docker compose config --quiet
 docker compose up --build
 ~~~
 
-See the Setup Guide for environment variables and optional Resend/Redis configuration.
+The API health check requires a healthy PostgreSQL connection. File data and Data Protection keys are stored in named volumes.
+
+## Production Compose
+
+~~~bash
+docker compose -f compose.production.yml config --quiet
+docker compose -f compose.production.yml up --build -d
+~~~
+
+Supply production environment values first. The production stack builds a static Nginx frontend and an API image; TLS termination, public DNS, reverse proxy, firewall, backup, monitoring, and secret management remain outside Compose.
 
 ## GitHub Actions
 
-The current workflow runs:
-- API restore, Release build, and .NET unit tests.
-- Frontend dependency installation and production build.
-- Compose validation, container build/start, and API health smoke test.
+The workflow runs:
+- .NET restore, Release build, and API unit tests.
+- Frontend production build and Vitest tests.
+- Development and production Compose configuration checks.
+- Docker API image build/start and /health smoke test.
+- Frontend dashboard HTTP smoke test.
 
-The container smoke test verifies migration/startup at the API health endpoint. It is not a complete browser end-to-end suite.
+The workflow does not deploy to a public server because deployment requires your own host, DNS, TLS, and secret configuration.
 
 ## Security conventions
 
 - Tenant scope comes from the authenticated server-side principal only.
-- Never accept tenant IDs from request payloads as authorization input.
-- Store password hashes and hashed opaque tokens, not raw credentials/tokens.
-- Never log passwords, JWTs, refresh tokens, API keys, or connection strings.
-- Keep Development preview-link logging disabled outside Development.
-- Use EF migrations; do not bypass them with EnsureCreated.
-- Add tests for Owner/member invariants and tenant isolation.
+- Never accept tenant IDs or Stripe Price IDs from request bodies as authorization/payment controls.
+- Store password hashes, refresh-token hashes, and verification/reset/invite token hashes; never log raw tokens.
+- Validate Stripe webhook signatures against the raw request payload.
+- Keep Development email preview links disabled outside Development.
+- Keep uploaded files under the tenant's storage root and serve them only through authorization.
+- Persist Data Protection keys for stable OIDC cookies.
+- Never disable EF migration warnings to hide a broken schema; review model snapshots and migration SQL.
 
 ## Before merging
 
-Release build, API tests, frontend build, Compose health, role policy, cross-tenant behavior, and all affected documentation must be checked.
+Release build, API unit tests, frontend build/tests, Compose configuration, API runtime health, migrations, tenant isolation, and affected documentation should all pass.

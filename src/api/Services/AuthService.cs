@@ -82,6 +82,15 @@ public sealed class AuthService(AppDbContext db, IConfiguration config, IEmailSe
         return await CreateSessionAsync(user, ct);
     }
 
+    public async Task<AuthResponse?> LoginWithExternalIdentityAsync(string email, CancellationToken ct)
+    {
+        var user = await db.Users.SingleOrDefaultAsync(x => x.Email == NormalizeEmail(email), ct);
+        if (user is null || user.EmailVerifiedAt is null) return null;
+        user.LastLoginAt = DateTimeOffset.UtcNow;
+        db.AuditEvents.Add(new AuditEvent { TenantId = user.TenantId, UserId = user.Id, Action = "auth.sso_login", EntityType = "User", EntityId = user.Id.ToString() });
+        return await CreateSessionAsync(user, ct);
+    }
+
     public async Task<AuthResponse?> RefreshAsync(string rawToken, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(rawToken)) return null;
@@ -137,6 +146,15 @@ public sealed class AuthService(AppDbContext db, IConfiguration config, IEmailSe
         db.AuditEvents.Add(new AuditEvent { TenantId = user.TenantId, UserId = user.Id, Action = "auth.password_reset", EntityType = "User", EntityId = user.Id.ToString() });
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    public async Task<Guid?> FindValidInvitationTenantIdAsync(string token, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        return await db.TenantInvitations.AsNoTracking()
+            .Where(x => x.TokenHash == HashToken(token) && x.AcceptedAt == null && x.ExpiresAt > DateTimeOffset.UtcNow)
+            .Select(x => (Guid?)x.TenantId)
+            .SingleOrDefaultAsync(ct);
     }
 
     public async Task<AuthResponse?> AcceptInvitationAsync(InvitationAcceptanceRequest request, CancellationToken ct)

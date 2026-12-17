@@ -98,5 +98,50 @@ public sealed class AppDbContextModelSnapshot : ModelSnapshot
             entity.HasIndex(x => new { x.TenantId, x.CreatedAt });
             entity.ToTable("AuditEvents");
         });
+        modelBuilder.Entity<Subscription>(entity =>
+        {
+            entity.Property(x => x.Id).ValueGeneratedOnAdd();
+            entity.Property(x => x.TenantId);
+            entity.Property(x => x.PlanKey).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.StripeCustomerId).HasMaxLength(100);
+            entity.Property(x => x.StripeSubscriptionId).HasMaxLength(100);
+            entity.Property(x => x.CurrentPeriodEnd);
+            entity.Property(x => x.CancelAtPeriodEnd);
+            entity.Property(x => x.CreatedAt);
+            entity.Property(x => x.UpdatedAt);
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.TenantId).IsUnique();
+            entity.HasIndex(x => x.StripeCustomerId);
+            entity.HasIndex(x => x.StripeSubscriptionId);
+            entity.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+            entity.ToTable("Subscriptions");
+        });
+        modelBuilder.Entity<StoredFile>(entity =>
+        {
+            entity.Property(x => x.Id).ValueGeneratedOnAdd();
+            entity.Property(x => x.TenantId);
+            entity.Property(x => x.UploadedByUserId);
+            entity.Property(x => x.OriginalName).HasMaxLength(180).IsRequired();
+            entity.Property(x => x.StorageName).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.ContentType).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.SizeBytes);
+            entity.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CreatedAt);
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => new { x.TenantId, x.CreatedAt });
+            entity.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+            entity.ToTable("StoredFiles");
+        });
+        modelBuilder.Entity<StripeEventReceipt>(entity =>
+        {
+            entity.Property(x => x.Id).ValueGeneratedOnAdd();
+            entity.Property(x => x.EventId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.EventType).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.ProcessedAt);
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.EventId).IsUnique();
+            entity.ToTable("StripeEventReceipts");
+        });
     }
 }

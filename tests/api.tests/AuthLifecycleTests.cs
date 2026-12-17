@@ -81,6 +81,28 @@ public sealed class AuthLifecycleTests
         Assert.Null(await service.AcceptInvitationAsync(request, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task SsoLogin_RequiresAnExistingVerifiedAccount()
+    {
+        await using var db = CreateDb();
+        var email = new FakeEmailSender();
+        var service = CreateAuthService(db, email);
+
+        Assert.Null(await service.LoginWithExternalIdentityAsync("unknown@example.com", CancellationToken.None));
+
+        await service.RegisterAsync(
+            new RegisterRequest("SSO Tenant", "Existing User", "sso.user@example.com", "secure-password-123"),
+            CancellationToken.None);
+        var verificationToken = GetToken(email.PreviewUrl, "verify");
+        Assert.True(await service.VerifyEmailAsync(verificationToken, CancellationToken.None));
+
+        var session = await service.LoginWithExternalIdentityAsync("SSO.USER@example.com", CancellationToken.None);
+
+        Assert.NotNull(session);
+        Assert.Equal("sso.user@example.com", session.Email);
+        Assert.Equal("Owner", session.Role);
+    }
+
     private static AuthService CreateAuthService(AppDbContext db, FakeEmailSender email) =>
         new(db, CreateConfiguration(), email, NullLogger<AuthService>.Instance);
 

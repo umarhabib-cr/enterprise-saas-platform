@@ -2,50 +2,56 @@
 
 ## Implemented
 
-- Organization registration and first Owner account.
-- Password hashing and email verification.
-- Resend-verification flow and verified-email sign-in.
-- JWT access tokens and hashed 30-day refresh tokens with rotation/revocation.
-- Password-reset flow that revokes active refresh sessions.
-- Authentication rate limiting using Redis when available and a local fallback.
-- Tenant-scoped workspace list/detail/create/update/delete.
-- Organization name settings.
-- Member list, invitations, acceptance, role change, and removal.
-- Tenant-scoped audit history.
-- EF Core migration for new schema and upgrade from the original portfolio schema.
-- Resend transactional email integration with Development link previews.
-- Dashboard screens for authentication, workspaces, members, settings, and activity.
-- Docker Compose configuration and GitHub Actions build/test pipeline.
+- Organization registration, email verification, password reset and refresh-token lifecycle.
+- JWT authentication, Owner/Admin/Member policies, tenant isolation, and rate limits.
+- Tenant settings, member invitations/acceptance, role changes, removal, and audit history.
+- Workspace detail/list/create/update/delete.
+- Free/Starter/Professional plan definitions and API-enforced member/workspace/storage quotas.
+- Stripe Checkout and Billing Portal integration with signed webhook validation and event receipt idempotency.
+- Tenant usage analytics.
+- Tenant-isolated local file upload/download/delete with extension allowlisting, binary signature checks, and SHA-256 metadata.
+- Optional OIDC authorization-code SSO for existing verified users.
+- PostgreSQL migrations and model snapshot.
+- Resend transactional email integration.
+- Development Compose and production Compose templates.
+- API/frontend unit test commands and GitHub Actions build/runtime smoke checks.
 
-## Verification still required
+## Provider configuration still required
 
-CI/build success is not a security certification. Remaining verification includes:
-- PostgreSQL-backed API integration tests for migration compatibility, constraints, and concurrency.
-- HTTP-level role/authorization tests for all protected routes.
-- Auth lifecycle tests for expired/reused tokens and invitation reuse.
-- Browser end-to-end tests for registration, verify, login, reset, invitation, and workspace management.
-- Redis failover/load tests and multi-instance behavior verification.
-- XSS/CSP/token-storage review, rate-limit bypass review, and independent security review.
-- Backup/restore, rollback, and deployment exercises.
+Code for an integration does not connect an external account by itself. Supply valid credentials and provider setup for:
+- Resend: API key and verified sender identity.
+- Stripe: secret key, webhook signing secret, Starter/Pro Price IDs, and registered webhook events.
+- OIDC: authority/issuer, client ID/secret, API callback registration, and pre-provisioned verified user accounts.
 
-## Not implemented product modules
+Until those settings are configured, corresponding external workflows remain unavailable. Stripe test mode should be used before live billing.
 
-These capabilities are separate follow-up work and must not be described as present:
-- Billing, subscription plans, invoices, payment gateway integration, renewals, and usage entitlements.
-- SSO/SAML/OIDC enterprise identity providers.
-- File uploads, object storage, and malware scanning.
-- Advanced analytics, exports, and usage metering.
-- Owner transfer and recovery when the sole Owner loses access.
-- Production deployment manifests, TLS/reverse proxy, WAF, secret manager, metrics, tracing, alerting, and automated backups.
+## Verification and production hardening still required
 
-## Recommended next milestones
+- PostgreSQL-backed integration tests for migrations, constraints, webhook transaction behavior, and storage persistence.
+- Browser end-to-end tests for all account, workspace, membership, billing, SSO, analytics, and file flows.
+- Multi-tenant authorization tests at the HTTP layer and an independent security review.
+- Malware scanning and an S3-compatible storage adapter before exposing file uploads at scale.
+- Backup/restore tests for PostgreSQL and file volumes.
+- TLS ingress/reverse proxy, DNS, firewalls, secret rotation, monitoring, logs, metrics, tracing, and alerting.
+- Load testing and Redis failover tests.
+- Review of browser token hand-off/storage and a strict production content-security policy.
 
-1. Complete PostgreSQL integration and browser E2E tests.
-2. Perform application security review and harden browser token storage.
-3. Add billing/subscriptions against a selected payment provider.
-4. Add SSO and enterprise identity controls.
-5. Add production deployment, backup, monitoring, and recovery automation.
+## Not implemented
 
-## Production readiness
+- SAML, SCIM, and just-in-time SSO account provisioning.
+- Payment tax calculation/custom invoice generation and marketplace billing workflows.
+- Advanced analytics exports, custom dashboards, and scheduled reports.
+- Organization ownership transfer and sole-Owner recovery.
+- Multi-region deployment and automated managed-cloud infrastructure.
 
-Do not mark the application production-ready solely because CI passes. Require provider-configured email, HTTPS, managed secrets, reliable Redis, tested database backup/restore, logs/metrics/tracing/alerting, comprehensive tenant-isolation tests, browser security controls, a rollback plan, and an independent review.
+## Production checklist
+
+Do not call the application production-ready solely because CI passes. Before a public launch:
+- Configure provider credentials, callback URLs, sender identity, Stripe webhook events, and Price IDs.
+- Run the production Compose stack behind a TLS reverse proxy.
+- Store secrets in a managed secret system and rotate them.
+- Use tested backups and restore procedures for PostgreSQL and uploaded files.
+- Add malware scanning and object storage if files are public-facing or multi-node.
+- Complete HTTP-level tenant isolation, auth, SSO, and webhook replay testing.
+- Run browser E2E, load, dependency, and independent security reviews.
+- Add monitoring, alerting, rollback, and incident procedures.
