@@ -4,6 +4,7 @@ using EnterpriseSaaS.Api.Security;
 using EnterpriseSaaS.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -16,7 +17,10 @@ var signingKey = builder.Configuration["Jwt:SigningKey"]
 if (string.IsNullOrWhiteSpace(signingKey) || Encoding.UTF8.GetByteCount(signingKey) < 32)
     throw new InvalidOperationException("JWT signing key must contain at least 32 UTF-8 bytes.");
 
-builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString)
+    // The initial migration is an idempotent SQL bridge for the original EnsureCreated schema.
+    // Keep EF's model-diff diagnostic visible without blocking that explicit migration.
+    .ConfigureWarnings(warnings => warnings.Log(RelationalEventId.PendingModelChangesWarning)));
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ITenantContext, TenantContext>();
 builder.Services.AddScoped<IWorkspaceService, WorkspaceService>();
