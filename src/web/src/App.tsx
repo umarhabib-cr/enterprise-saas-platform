@@ -1,49 +1,21 @@
-import { useEffect, useState } from "react";
-
+import { FormEvent, useEffect, useState } from "react";
 type Workspace = { id: string; name: string; createdAt: string };
-
-const metrics = [
-  { label: "Active workspaces", value: "12", change: "+2 this month" },
-  { label: "Team members", value: "48", change: "+8 this month" },
-  { label: "Monthly activity", value: "8.4k", change: "+12.6%" },
-  { label: "Service health", value: "99.98%", change: "All systems normal" }
-];
-
+type Session = { accessToken: string; email: string; fullName: string; role: string; tenantId: string };
+const API = import.meta.env.VITE_API_URL ?? "http://localhost:8080";
 export default function App() {
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [apiStatus, setApiStatus] = useState<"checking" | "online" | "offline">("checking");
-
-  useEffect(() => {
-    const api = import.meta.env.VITE_API_URL ?? "http://localhost:8080";
-    fetch(`${api}/health`)
-      .then(response => setApiStatus(response.ok ? "online" : "offline"))
-      .catch(() => setApiStatus("offline"));
-    fetch(`${api}/api/v1/workspaces`)
-      .then(response => response.ok ? response.json() : [])
-      .then((data: Workspace[]) => setWorkspaces(Array.isArray(data) ? data : []))
-      .catch(() => setWorkspaces([]));
-  }, []);
-
-  return (
-    <main className="shell">
-      <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">N</span><span>northstar</span></div>
-        <p className="nav-label">WORKSPACE</p>
-        <a className="nav-item active" href="#overview">◫ <span>Overview</span></a>
-        <a className="nav-item" href="#workspaces">▦ <span>Workspaces</span></a>
-        <a className="nav-item" href="#team">♙ <span>Team members</span></a>
-        <a className="nav-item" href="#settings">⚙ <span>Settings</span></a>
-        <div className="sidebar-bottom"><div className="avatar">UH</div><div><strong>Workspace owner</strong><small>Administrator</small></div></div>
-      </aside>
-      <section className="content" id="overview">
-        <header className="topbar"><div><span className="eyebrow">MONDAY, YOUR WORKSPACE</span><h1>Good morning.</h1><p>Here’s what’s happening across your organization.</p></div><div className="status"><i className={apiStatus} /> API {apiStatus}</div></header>
-        <section className="metrics">{metrics.map(metric => <article className="metric" key={metric.label}><span>{metric.label}</span><strong>{metric.value}</strong><small>{metric.change}</small></article>)}</section>
-        <section className="panel" id="workspaces">
-          <div className="panel-heading"><div><h2>Your workspaces</h2><p>Manage the spaces your teams work in.</p></div><button type="button" onClick={() => window.alert("Connect an authenticated owner account to create a workspace.")}>＋ New workspace</button></div>
-          {workspaces.length ? <div className="workspace-list">{workspaces.map(item => <div className="workspace-row" key={item.id}><span className="workspace-icon">▦</span><div><strong>{item.name}</strong><small>Created {new Date(item.createdAt).toLocaleDateString()}</small></div><span className="row-arrow">↗</span></div>)}</div> : <div className="empty"><span>▦</span><strong>No workspaces loaded</strong><p>Connect with an authenticated tenant to view workspace data.</p></div>}
-        </section>
-        <footer>Northstar Enterprise · Secure multi-tenant workspace management</footer>
-      </section>
-    </main>
-  );
+ const [session,setSession]=useState<Session|null>(()=>{const raw=sessionStorage.getItem("saas-session");return raw?JSON.parse(raw) as Session:null;});
+ const [mode,setMode]=useState<"login"|"register">("login");
+ const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [fullName,setFullName]=useState(""); const [tenantName,setTenantName]=useState("");
+ const [workspaces,setWorkspaces]=useState<Workspace[]>([]); const [name,setName]=useState(""); const [error,setError]=useState(""); const [busy,setBusy]=useState(false); const [apiStatus,setApiStatus]=useState("checking");
+ async function request(path:string,init:RequestInit={}) { const headers=new Headers(init.headers); headers.set("Content-Type","application/json"); if(session) headers.set("Authorization",`Bearer ${session.accessToken}`); const response=await fetch(API+path,{...init,headers}); if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(body.message??body.title??`Request failed (${response.status})`);} return response.status===204?null:response.json(); }
+ async function loadWorkspaces(){if(!session)return;try{setWorkspaces(await request("/api/v1/workspaces") as Workspace[]);}catch(e){setError(e instanceof Error?e.message:"Could not load workspaces.");}}
+ useEffect(()=>{fetch(API+"/health").then(r=>setApiStatus(r.ok?"online":"offline")).catch(()=>setApiStatus("offline"));},[]);
+ useEffect(()=>{void loadWorkspaces();},[session?.accessToken]);
+ async function authenticate(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const data=await request(mode==="register"?"/api/v1/auth/register":"/api/v1/auth/login",{method:"POST",body:JSON.stringify(mode==="register"?{tenantName,fullName,email,password}:{email,password})}) as Session;sessionStorage.setItem("saas-session",JSON.stringify(data));setSession(data);}catch(err){setError(err instanceof Error?err.message:"Authentication failed.");}finally{setBusy(false);}}
+ async function createWorkspace(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{await request("/api/v1/workspaces",{method:"POST",body:JSON.stringify({name})});setName("");await loadWorkspaces();}catch(err){setError(err instanceof Error?err.message:"Could not create workspace.");}finally{setBusy(false);}}
+ function logout(){sessionStorage.removeItem("saas-session");setSession(null);setWorkspaces([]);}
+ return <main className="shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">N</span><span>northstar</span></div><p className="nav-label">WORKSPACE</p><a className="nav-item active" href="#overview">◫ <span>Overview</span></a><a className="nav-item" href="#workspaces">▦ <span>Workspaces</span></a><div className="sidebar-bottom"><div className="avatar">{session?session.fullName.slice(0,2).toUpperCase():"NS"}</div><div><strong>{session?.fullName??"Guest session"}</strong><small>{session?.role??"Not signed in"}</small></div></div></aside>
+ <section className="content" id="overview"><header className="topbar"><div><span className="eyebrow">NORTHSTAR / ORGANIZATION</span><h1>{session? `Welcome, ${session.fullName.split(" ")[0]}.`:"Your workspace starts here."}</h1><p>Secure multi-tenant workspace management.</p></div><div className="top-actions"><div className="status"><i className={apiStatus}/>{apiStatus==="online"?"API online":`API ${apiStatus}`}</div>{session&&<button className="secondary" onClick={logout}>Sign out</button>}</div></header>
+ {!session?<section className="auth-card"><div className="tabs"><button className={mode==="login"?"selected":""} onClick={()=>{setMode("login");setError("");}}>Sign in</button><button className={mode==="register"?"selected":""} onClick={()=>{setMode("register");setError("");}}>Create organization</button></div><form onSubmit={authenticate}>{mode==="register"&&<><label>Organization name<input required maxLength={120} value={tenantName} onChange={e=>setTenantName(e.target.value)} placeholder="Acme Inc."/></label><label>Your name<input required maxLength={120} value={fullName} onChange={e=>setFullName(e.target.value)} placeholder="Alex Morgan"/></label></>}<label>Email address<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@company.com"/></label><label>Password<input type="password" required minLength={mode==="register"?12:1} value={password} onChange={e=>setPassword(e.target.value)} placeholder={mode==="register"?"At least 12 characters":"Your password"}/></label>{error&&<p className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?"Please wait…":mode==="register"?"Create account":"Sign in"}</button></form><p className="hint">Registration creates an organization and its first Owner account.</p></section>:<><section className="metrics"><article className="metric"><span>Organization</span><strong className="metric-text">{session.email}</strong><small>{session.role} access</small></article><article className="metric"><span>Tenant ID</span><strong className="metric-id">{session.tenantId.slice(0,8)}…</strong><small>Isolated tenant context</small></article><article className="metric"><span>Workspaces</span><strong>{workspaces.length}</strong><small>In this organization</small></article></section><section className="panel" id="workspaces"><div className="panel-heading"><div><h2>Your workspaces</h2><p>Workspaces belonging to your organization.</p></div></div><form className="create-form" onSubmit={createWorkspace}><input required maxLength={120} value={name} onChange={e=>setName(e.target.value)} placeholder="New workspace name"/><button className="primary" disabled={busy||session.role==="Member"}>＋ Create workspace</button></form>{error&&<p className="error">{error}</p>}{workspaces.length?<div className="workspace-list">{workspaces.map(w=><div className="workspace-row" key={w.id}><span className="workspace-icon">▦</span><div><strong>{w.name}</strong><small>Created {new Date(w.createdAt).toLocaleDateString()}</small></div><span className="row-arrow">↗</span></div>)}</div>:<div className="empty"><span>▦</span><strong>No workspaces yet</strong><p>Create your first workspace to get started.</p></div>}</section></>}
+ <footer>Northstar Enterprise · Multi-tenant SaaS workspace platform</footer></section></main>;
 }

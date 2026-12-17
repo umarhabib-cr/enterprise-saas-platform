@@ -1,81 +1,37 @@
 # Enterprise SaaS Platform
 
-A production-oriented, multi-tenant SaaS starter built with **ASP.NET Core 10**, **C#**, **React**, **TypeScript**, **PostgreSQL**, and **Redis**.
+A multi-tenant SaaS application built with ASP.NET Core 10 / C#, React + TypeScript, PostgreSQL and Redis.
 
-## Architecture
+## Features
+- Organization registration and first Owner account creation
+- Email/password sign-in using ASP.NET Core PasswordHasher
+- Signed, one-hour JWT access tokens with issuer/audience/signature validation
+- Tenant ID derived from the verified JWT claim, never from an untrusted request field
+- Tenant-isolated workspace listing and creation
+- Owner/Admin authorization policy
+- React dashboard with registration, login, workspace listing and creation
+- PostgreSQL persistence, Redis service, Docker Compose and GitHub Actions CI
 
-- **API** — ASP.NET Core Web API, JWT authentication, tenant-scoped data access, role-based authorization, health endpoints.
-- **Web** — React + TypeScript + Vite dashboard.
-- **Database** — PostgreSQL with EF Core migrations.
-- **Cache** — Redis for distributed caching and rate-limit storage (extension point).
-- **Local infrastructure** — Docker Compose.
+## Local setup
+1. Copy `.env.example` to `.env`.
+2. Change `POSTGRES_PASSWORD` and `JWT_SIGNING_KEY` to unique local secrets. The JWT key must be at least 32 bytes.
+3. Run `docker compose up --build`.
+4. Open the dashboard at http://localhost:5173. API Swagger is available at http://localhost:8080/swagger in Development.
 
-## Repository layout
+The development API creates its schema on startup. Before production use, replace this convenience with checked-in EF Core migrations and a controlled migration process.
 
-```
-src/
-  api/                 ASP.NET Core API
-  web/                 React + TypeScript frontend
-tests/
-  api.tests/           API/domain tests
-docker-compose.yml
-Dockerfile
-```
+## API endpoints
+- `POST /api/v1/auth/register` — { tenantName, fullName, email, password }; password minimum 12 characters.
+- `POST /api/v1/auth/login` — { email, password }.
+- `GET /api/v1/me` — authenticated identity and tenant.
+- `GET /api/v1/workspaces` — authenticated, tenant-scoped list.
+- `POST /api/v1/workspaces` — Owner/Admin only.
 
-## Prerequisites
+## Structure
+- `src/api` — ASP.NET Core API, EF Core models and services.
+- `src/web` — React + TypeScript application.
+- `tests/api.tests` — API service tests.
+- `docker-compose.yml` — local PostgreSQL, Redis, API and frontend.
 
-- .NET 10 SDK
-- Node.js 22+
-- Docker Desktop / Docker Engine
-
-## Quick start with Docker
-
-1. Copy `.env.example` to `.env` and replace the development secrets.
-2. Run:
-
-```bash
-docker compose up --build
-```
-
-3. API health: http://localhost:8080/health
-4. Web dashboard: http://localhost:5173
-
-The Compose file is intended for local development. Do not expose its development credentials to the public internet.
-
-## Run without Docker
-
-API:
-
-```bash
-cd src/api
-dotnet restore
-dotnet run
-```
-
-Web:
-
-```bash
-cd src/web
-npm install
-npm run dev
-```
-
-## Configuration
-
-See `.env.example`. The API requires a PostgreSQL connection string and a sufficiently long JWT signing key. In production, inject secrets through a secret manager or deployment environment; never commit real credentials.
-
-## Multi-tenancy and security
-
-- Tenant identity is taken from a validated claim, not trusted from arbitrary request headers.
-- Application data queries must always be tenant-scoped.
-- Administrative endpoints require explicit authorization policies.
-- JWT signing keys are configuration-driven and validated at startup.
-- CORS origins are explicit configuration, not wildcarded in production.
-
-## Development status
-
-This repository is the implementation workspace. CI builds and tests the API and frontend on every push and pull request. Features are added incrementally and are not considered production-ready until CI and deployment verification pass.
-
-## License
-
-MIT
+## Security and production hardening
+Passwords are hashed, tokens are short-lived, and tenant scope is taken from validated claims. This is a portfolio project and not a claim of production certification. Before production deployment add HTTPS enforcement, rate limiting, email verification, refresh-token rotation/revocation, password reset, audit logs, managed secrets, backups, database migrations, monitoring and security review. Redis is provisioned as an infrastructure dependency; cache/rate-limit integration is a follow-up task.
