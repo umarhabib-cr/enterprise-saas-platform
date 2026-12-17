@@ -3,6 +3,7 @@ using EnterpriseSaaS.Api.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 namespace EnterpriseSaaS.Api.Migrations;
 
@@ -106,6 +107,7 @@ public sealed class InitialSchema : Migration
     {
         modelBuilder.HasAnnotation("ProductVersion", "10.0.0")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
+        NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
         modelBuilder.Entity<Tenant>(entity =>
         {
