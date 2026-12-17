@@ -56,7 +56,7 @@ Web:
 
 ```bash
 cd src/web
-npm ci
+npm install
 npm run dev
 ```
 
