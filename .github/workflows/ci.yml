@@ -17,6 +17,8 @@ jobs:
         run: dotnet restore src/api/EnterpriseSaaS.Api.csproj
       - name: Build
         run: dotnet build src/api/EnterpriseSaaS.Api.csproj --no-restore --configuration Release
+      - name: Test
+        run: dotnet test tests/api.tests/EnterpriseSaaS.Api.Tests.csproj --configuration Release
   web:
     runs-on: ubuntu-latest
     defaults:
