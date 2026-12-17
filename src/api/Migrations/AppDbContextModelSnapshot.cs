@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
-namespace EnterpriseSaaS.Api.Data;
+namespace EnterpriseSaaS.Api.Migrations;
 
 [DbContext(typeof(AppDbContext))]
 public sealed class AppDbContextModelSnapshot : ModelSnapshot
