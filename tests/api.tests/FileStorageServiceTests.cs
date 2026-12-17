@@ -129,7 +129,7 @@ public sealed class FileStorageServiceTests
     {
         public string ApplicationName { get; set; } = "EnterpriseSaaS.Tests";
         public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
-        public string? WebRootPath { get; set; } = root;
+        public string WebRootPath { get; set; } = root;
         public string EnvironmentName { get; set; } = "Development";
         public string ContentRootPath { get; set; } = root;
         public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
