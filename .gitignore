@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.user
+*.suo
+coverage/
+TestResults/
+.DS_Store
