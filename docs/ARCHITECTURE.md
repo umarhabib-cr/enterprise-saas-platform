@@ -2,145 +2,88 @@
 
 ## System overview
 
-Enterprise SaaS Platform is a small full-stack multi-tenant application. The React client communicates with an ASP.NET Core Minimal API using JSON over HTTP. Authentication is stateless and uses JWT bearer tokens. PostgreSQL persists tenants, users, and workspaces.
+The React + TypeScript browser client calls an ASP.NET Core 10 Minimal API. PostgreSQL persists tenants, users, workspaces, invitations, refresh tokens, and audit events. Redis stores distributed authentication rate-limit counters when reachable.
 
 ~~~mermaid
 flowchart TB
-    User["Browser user"] --> Web["React 19 + TypeScript<br/>Vite dashboard"]
-    Web -->|"JSON requests + Authorization: Bearer JWT"| API["ASP.NET Core 10 Minimal API"]
+    Browser["React dashboard"] -->|"JSON + access JWT"| API["ASP.NET Core API"]
     API --> Auth["AuthService"]
-    API --> Policy["JWT authentication + role policy"]
-    API --> Context["TenantContext"]
-    API --> Workspace["WorkspaceService"]
-    Auth --> EF["Entity Framework Core"]
-    Workspace --> EF
-    EF --> PG[("PostgreSQL 17")]
-    API --> Health["Health check"]
-    Health --> PG
-    Redis[("Redis 7 container")] -. "currently not integrated" .-> API
+    API --> TenantSvc["TenantService"]
+    API --> WorkspaceSvc["WorkspaceService"]
+    Auth --> DB[("PostgreSQL")]
+    TenantSvc --> DB
+    WorkspaceSvc --> DB
+    Auth --> Email["Resend / Development email preview"]
+    API --> Rate["AuthRateLimitMiddleware"]
+    Rate --> Redis[("Redis counters")]
+    Rate -. "fallback" .-> Memory["In-process counters"]
 ~~~
 
-## Main code areas
+## Code responsibilities
 
 | Path | Responsibility |
 |---|---|
-| `src/api/Program.cs` | Dependency registration, JWT validation, CORS, health checks, Swagger, and HTTP route mapping |
-| `src/api/Models/` | Tenant, user, and workspace entities |
-| `src/api/Data/AppDbContext.cs` | EF Core DbSets, relationships, and indexes |
-| `src/api/Services/AuthService.cs` | Registration, login, password verification, and JWT issuance |
-| `src/api/Services/WorkspaceService.cs` | Tenant-scoped workspace queries and creation |
-| `src/api/Security/TenantContext.cs` | Resolves tenant ID from the authenticated HTTP principal |
-| `src/web/src/App.tsx` | Login, registration, session state, workspace UI, and API requests |
-| `src/web/src/styles.css` | Responsive dark dashboard styling |
-| `tests/api.tests/` | API service unit tests |
+| src/api/Program.cs | Dependency injection, JWT validation, middleware, routes |
+| src/api/Models/ | Tenant, User, Workspace, RefreshToken, TenantInvitation, AuditEvent |
+| src/api/Data/AppDbContext.cs | EF Core sets, indexes, and relationships |
+| src/api/Migrations/ | Versioned database migration and model snapshot |
+| src/api/Services/AuthService.cs | Registration, verification, login, refresh, reset, invitation acceptance |
+| src/api/Services/TenantService.cs | Organization/member management, invitations, role changes, audit listing |
+| src/api/Services/WorkspaceService.cs | Tenant-scoped workspace CRUD |
+| src/api/Services/ResendEmailSender.cs | Resend delivery and Development preview links |
+| src/api/Services/RedisRateLimitStore.cs | Redis counters with in-process fallback |
+| src/api/Security/TenantContext.cs | Resolves tenant, user, and role from verified claims |
+| src/web/src/App.tsx | Auth lifecycle and workspace/member dashboard |
 
-## Request lifecycle
+## Identity lifecycle
 
-### Registration
+Registration creates the tenant and first Owner user, hashes the password, and stores only a hash of a random email-verification token. Tokens expire after 24 hours. Unverified users cannot sign in.
 
-1. The browser submits organization name, full name, email, and password to `POST /api/v1/auth/register`.
-2. The API validates required values and length limits.
-3. `AuthService` normalizes the email and checks for an existing global email address.
-4. A tenant is created and the first user is associated with it as `Owner`.
-5. ASP.NET Core `PasswordHasher<User>` creates the password hash.
-6. The service issues a one-hour JWT containing subject, email, name, role, and `tenant_id` claims.
-7. The response is returned to the frontend, which stores the session in `sessionStorage`.
+Login issues a one-hour JWT and a 30-day opaque refresh token. Only the refresh-token hash is persisted. Refresh atomically revokes the submitted record before creating a replacement. Logout revokes the submitted refresh token. Password reset replaces the password hash and revokes all active refresh tokens. Existing access JWTs remain valid until their short expiry.
 
-### Authenticated workspace request
+Password-reset requests return generic responses regardless of email existence. Reset links expire after one hour. Invitation tokens expire after seven days, are single-use, and verify the invited email upon acceptance.
 
-1. The frontend sends the access token in the `Authorization: Bearer` header.
-2. JWT bearer middleware validates issuer, audience, signature, and lifetime.
-3. `TenantContext` reads `tenant_id` from the authenticated principal.
-4. `WorkspaceService` filters records by that tenant ID.
-5. Workspace creation additionally passes the `WorkspaceAdmin` authorization policy, which allows `Owner` and `Admin`.
-6. EF Core persists the workspace to PostgreSQL.
+## Tenant isolation and authorization
 
-The API does not trust a tenant ID submitted in the workspace request body or query string.
+TenantContext reads tenant_id, subject, and role from the authenticated principal after JWT validation. Workspace detail and mutation queries include both workspace ID and current tenant ID. Organization/member/audit operations use the same tenant context. Tenant IDs supplied by clients are not authorization inputs.
+
+- Owner/Admin can create, update, and delete workspaces.
+- Owner/Admin can list members and invite teammates.
+- Admin can invite Members only; Owner can invite Members or Admins.
+- Only Owner can rename the organization, change roles, and remove members.
+- Owner cannot be changed or removed through these routes.
+
+Email uniqueness is global in this version. Invitation acceptance creates a new user rather than adding an existing email to another tenant.
 
 ## Data model
 
-### Tenant
+- Tenant: organization identifier, name, created timestamp.
+- User: tenant, normalized email, full name, password hash, role, verification/reset token hashes and expiries, last login.
+- Workspace: tenant ID, name, creation time; unique tenant/name index.
+- RefreshToken: user ID, token hash, expiry, revocation timestamp, replacement token hash.
+- TenantInvitation: tenant ID, email, role, token hash, expiry, acceptance timestamp.
+- AuditEvent: tenant ID, actor, action, entity metadata, timestamp.
 
-- `Id`: GUID primary key.
-- `Name`: required, maximum 120 characters.
-- `CreatedAt`: UTC timestamp.
-- Navigation collection of users.
+## Database lifecycle
 
-### User
+The API applies EF Core migrations at startup using MigrateAsync. The initial PostgreSQL migration creates the new tables and adds columns needed to upgrade the original schema. It uses idempotent SQL so it can initialize a new database or move an earlier EnsureCreated database to the new schema.
 
-- `Id`: GUID primary key.
-- `TenantId`: required foreign key to the tenant.
-- `Email`: required, maximum 254 characters, globally unique index.
-- `FullName`: required, maximum 120 characters.
-- `PasswordHash`: required hashed credential.
-- `Role`: required, maximum 30 characters; new registrations are `Owner`.
-- `CreatedAt`: UTC timestamp.
+Future schema changes should use migrations. Do not use EnsureCreated for schema evolution.
 
-### Workspace
+## Email delivery
 
-- `Id`: GUID primary key.
-- `TenantId`: tenant identifier used for tenant scoping.
-- `Name`: required, maximum 120 characters.
-- `CreatedAt`: UTC timestamp.
-- Unique composite index on `(TenantId, Name)`.
+IEmailSender abstracts delivery. ResendEmailSender posts messages to Resend when RESEND_API_KEY is set. EMAIL_FROM must be verified with the provider. In Development with no key, preview links are logged. Never expose preview-link logs in production.
 
-The current model intentionally remains small. It does not yet include membership/invitation entities, billing records, audit events, subscription plans, or workspace ownership metadata.
+## Distributed rate limiting
 
-## Authentication and authorization
-
-- Passwords are stored as ASP.NET Core PasswordHasher output, not plaintext.
-- Access tokens use HMAC SHA-256.
-- Tokens expire after one hour.
-- Issuer, audience, lifetime, and signing key are validated by JWT bearer middleware.
-- The signing key must contain at least 32 UTF-8 bytes.
-- `GET /api/v1/me` and workspace routes require authentication.
-- Workspace creation requires role `Owner` or `Admin`.
-- The current registration path creates only an `Owner`; no public user invitation or role-management endpoint exists yet.
+AuthRateLimitMiddleware protects auth routes. RedisRateLimitStore uses atomic Redis increments with expirations. If Redis is not configured or fails, it uses concurrent in-process counters. This fallback is for local/degraded operation and is not shared across multiple API replicas.
 
 ## Frontend session behavior
 
-The frontend:
-- Sends API requests to `VITE_API_URL`, defaulting to `http://localhost:8080`.
-- Adds the bearer token to authenticated requests.
-- Stores the session object in browser `sessionStorage`.
-- Checks `/health` to display API status.
-- Clears session storage and local dashboard state on sign-out.
+The frontend stores access and refresh tokens in sessionStorage. Authenticated requests include a Bearer token. On 401, the client attempts refresh and retries once. Sign-out revokes the refresh token and clears local session state. Verification/reset/invitation links are read from URL query parameters.
 
-Session storage is scoped to the browser tab session, but it is still accessible to JavaScript running on the page. A production deployment needs a reviewed browser security model and strong XSS prevention.
+sessionStorage is accessible to same-origin JavaScript. A production release needs strong XSS prevention, a reviewed CSP, and a deliberate token-storage decision.
 
-## Infrastructure
+## Boundaries
 
-### PostgreSQL
-
-PostgreSQL is the persistent data store. Docker Compose keeps its data in the named `postgres_data` volume. The API health endpoint includes a database-context health check.
-
-### Redis
-
-Compose starts Redis 7 with append-only persistence and a named volume. The current API does not register a Redis client, read a Redis connection string, or use Redis for caching, sessions, queues, or rate limiting. It is provisioned infrastructure only.
-
-### Docker
-
-The API Dockerfile uses a .NET 10 SDK build stage and an ASP.NET 10 runtime stage. Compose also starts PostgreSQL, Redis, and a Node 22 Vite development server. The Compose configuration is intended for local development, not as a production deployment blueprint.
-
-## Current database schema behavior
-
-In Development, `Program.cs` calls EF Core `EnsureCreated` when the API starts. This can create the initial schema for a fresh local database, but it does not provide a migration history or safely evolve an existing production schema.
-
-No checked-in EF Core migrations currently exist. Before production use, introduce migrations and a controlled deployment migration step. Do not use `EnsureCreated` as the production database lifecycle strategy.
-
-## CORS and network boundaries
-
-The API allows the single configured `WEB_ORIGIN` and allows any header/method from that origin. The current browser client uses bearer tokens and does not rely on cookie authentication. The Compose setup exposes the API and frontend ports to the local host; PostgreSQL and Redis are accessible only within the Compose network by default.
-
-## Architectural limitations
-
-The following are not implemented yet:
-- Refresh tokens, revocation, and sign-out invalidation at the server.
-- Email verification and password recovery.
-- Rate limiting, login throttling, lockout, and bot/abuse controls.
-- User invitations, membership management, and role assignment.
-- Audit logging and administrative event history.
-- Workspace read-by-ID, update, and delete routes.
-- Redis application integration.
-- EF Core migrations and production schema rollout.
-- Production HTTPS, backup/restore automation, metrics, tracing, and alerting.
+Billing, subscriptions, payment processing, SSO, file storage, advanced analytics, production deployment automation, monitoring, and backup/restore orchestration are not implemented in this repository.

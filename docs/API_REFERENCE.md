@@ -1,54 +1,16 @@
 # API Reference
 
-Local Compose base URL: `http://localhost:8080`.
-
-The API is implemented with ASP.NET Core Minimal APIs. JSON request/response property names use the standard camelCase web defaults.
+Local Compose base URL: http://localhost:8080. JSON uses camelCase property names.
 
 ## Authentication
 
-Protected routes require a JWT access token in the Authorization header:
+Protected routes require an Authorization header with a Bearer access token. Access tokens expire after one hour. Refresh tokens are random opaque values; only SHA-256 hashes are stored. Refresh rotates the submitted token and rejects reuse. Logout revokes the supplied refresh token. Already-issued access tokens remain valid until expiry.
 
-~~~http
-Authorization: Bearer YOUR_ACCESS_TOKEN
-~~~
+Tenant ID and role are read from validated JWT claims, not request payloads.
 
-Tokens are signed using HMAC SHA-256, expire after one hour, and are validated for issuer, audience, signature, and lifetime. The tenant ID and role are read from validated claims.
+## Public authentication endpoints
 
-## Endpoints
-
-### Health and API information
-
-#### `GET /`
-
-No authentication required.
-
-Example response:
-
-~~~json
-{
-  "name": "Enterprise SaaS Platform API",
-  "version": "1.0.0"
-}
-~~~
-
-#### `GET /health`
-
-No bearer token required. Uses ASP.NET Core health checks with an Entity Framework Core database-context check, so it reports whether the API can reach its configured PostgreSQL database.
-
-A healthy response indicates the API's database health check passed. Redis is not part of this health check.
-
-### Register an organization
-
-#### `POST /api/v1/auth/register`
-
-Creates a tenant and the first Owner user for that tenant.
-
-Request:
-
-~~~http
-POST /api/v1/auth/register
-Content-Type: application/json
-~~~
+### POST /api/v1/auth/register
 
 ~~~json
 {
@@ -59,193 +21,123 @@ Content-Type: application/json
 }
 ~~~
 
-Validation:
-- `tenantName` is required and must be no longer than 120 characters.
-- `fullName` is required and must be no longer than 120 characters.
-- `email` is required and must be no longer than 254 characters.
-- `password` must contain at least 12 characters.
-- Email is trimmed and normalized to lowercase.
-- Email addresses are globally unique in the current database model.
+Password must be at least 12 characters. Email is normalized and globally unique. A new tenant and Owner user are created. Response: 202 Accepted with a generic verification-required message. Verification links expire after 24 hours. Development without a configured provider logs a preview link.
 
-Successful response (`200 OK`):
+### POST /api/v1/auth/verify-email
+
+~~~json
+{ "token": "TOKEN_FROM_EMAIL_LINK" }
+~~~
+
+Returns 200 on success; 400 if the token is invalid, expired, or already used.
+
+### POST /api/v1/auth/resend-verification
+
+~~~json
+{ "email": "alex@example.com" }
+~~~
+
+Returns 202 with a generic message whether or not the account needs a new link.
+
+### POST /api/v1/auth/login
+
+~~~json
+{ "email": "alex@example.com", "password": "a-long-local-password" }
+~~~
+
+Email must be verified. Success returns accessToken, expiresAt, refreshToken, refreshTokenExpiresAt, email, fullName, role, and tenantId. Invalid credentials or an unverified account return 401.
+
+### POST /api/v1/auth/refresh
+
+~~~json
+{ "refreshToken": "OPAQUE_REFRESH_TOKEN" }
+~~~
+
+Returns a new access token and refresh token. The submitted token is revoked. Expired, revoked, unknown, or reused tokens return 401.
+
+### POST /api/v1/auth/logout
+
+~~~json
+{ "refreshToken": "OPAQUE_REFRESH_TOKEN" }
+~~~
+
+Revokes the supplied refresh token. Returns 200. The access JWT remains valid until its expiry.
+
+### POST /api/v1/auth/password/forgot
+
+~~~json
+{ "email": "alex@example.com" }
+~~~
+
+Returns a generic 202 response to reduce account enumeration. Existing accounts receive a single-use reset link valid for one hour.
+
+### POST /api/v1/auth/password/reset
 
 ~~~json
 {
-  "accessToken": "JWT_ACCESS_TOKEN",
-  "expiresAt": "2026-12-18T12:00:00+00:00",
-  "email": "alex@example.com",
-  "fullName": "Alex Morgan",
-  "role": "Owner",
-  "tenantId": "00000000-0000-0000-0000-000000000000"
+  "token": "TOKEN_FROM_RESET_LINK",
+  "password": "a-new-password-with-12-plus"
 }
 ~~~
 
-The token and identifiers above are illustrative only.
+New password must be at least 12 characters. Success changes the password and revokes all active refresh tokens. Invalid/expired tokens return 400.
 
-Possible responses:
-- `200 OK` — tenant and first user created.
-- `409 Conflict` — an account with that email already exists.
-- `400 Bad Request` — request validation failed.
-- `500 Internal Server Error` — unexpected server failure; the response does not expose internal exception details.
-
-### Sign in
-
-#### `POST /api/v1/auth/login`
-
-Authenticates an existing user.
-
-Request:
+### POST /api/v1/auth/invitations/accept
 
 ~~~json
 {
-  "email": "alex@example.com",
-  "password": "a-long-local-password"
+  "token": "INVITATION_TOKEN",
+  "fullName": "Taylor Lee",
+  "password": "a-new-password-with-12-plus"
 }
 ~~~
 
-Successful response (`200 OK`) uses the same response fields as registration: `accessToken`, `expiresAt`, `email`, `fullName`, `role`, and `tenantId`.
+Creates a user in the inviting tenant. Invitation possession verifies the email. Invitations expire after seven days and can be accepted once. A successful response is the normal authenticated session shape.
 
-Possible responses:
-- `200 OK` — credentials accepted and a new one-hour access token returned.
-- `400 Bad Request` — email or password missing.
-- `401 Unauthorized` — email not found or password incorrect.
+## Current identity
 
-### Get the current identity
+### GET /api/v1/me
 
-#### `GET /api/v1/me`
+Requires authentication. Returns subject, tenantId, role, and email.
 
-Requires a valid bearer token.
+## Organization and members
 
-~~~http
-GET /api/v1/me
-Authorization: Bearer YOUR_ACCESS_TOKEN
-~~~
+All organization routes use the tenant from the validated token.
 
-Example response:
+- **GET /api/v1/tenant** — authenticated; view organization.
+- **PATCH /api/v1/tenant** — Owner only; body: { "name": "New organization name" }. Name max 120 characters; returns 204.
+- **GET /api/v1/tenant/members** — Owner/Admin; lists tenant users and their roles/last login.
+- **POST /api/v1/tenant/invitations** — Owner/Admin; body: { "email": "teammate@example.com", "role": "Member" }. Roles are Member or Admin. Admin can invite Members only; Owner can invite either. Returns 201.
+- **PUT /api/v1/tenant/members/{memberId}/role** — Owner only; body: { "role": "Admin" }. Only Admin and Member can be assigned. Owner cannot be changed or self-demoted.
+- **DELETE /api/v1/tenant/members/{memberId}** — Owner only; cannot remove Owner or self.
+- **GET /api/v1/tenant/audit?take=30** — Owner/Admin; most recent tenant-scoped events. Take is clamped to 1–100.
 
-~~~json
-{
-  "subject": "00000000-0000-0000-0000-000000000000",
-  "tenantId": "00000000-0000-0000-0000-000000000000",
-  "role": "Owner"
-}
-~~~
+## Workspaces
 
-The values come from the validated JWT claims. The endpoint does not accept a tenant ID from the caller.
+All workspace records are scoped to the current tenant. Create, update, and delete require Owner/Admin.
 
-### List workspaces
+- **GET /api/v1/workspaces** — list current tenant workspaces.
+- **GET /api/v1/workspaces/{id}** — get a workspace; cross-tenant IDs return 404.
+- **POST /api/v1/workspaces** — create; body: { "name": "Operations" }; returns 201.
+- **PUT /api/v1/workspaces/{id}** — update name; same body shape; returns 200.
+- **DELETE /api/v1/workspaces/{id}** — delete; returns 204.
 
-#### `GET /api/v1/workspaces`
+Workspace names are limited to 120 characters and unique within a tenant. Duplicate names return 409.
 
-Requires a valid bearer token. Returns only workspaces whose `TenantId` matches the tenant claim in the token.
+## Health and diagnostics
 
-~~~http
-GET /api/v1/workspaces
-Authorization: Bearer YOUR_ACCESS_TOKEN
-~~~
+- **GET /** — API name and version.
+- **GET /health** — EF Core database health check. Redis is not included in the health response.
+- Swagger is available at http://localhost:8080/swagger only in Development.
 
-Example response:
+## Rate limits
 
-~~~json
-[
-  {
-    "id": "00000000-0000-0000-0000-000000000000",
-    "name": "Operations",
-    "createdAt": "2026-12-18T12:00:00+00:00"
-  }
-]
-~~~
+Auth endpoints are rate-limited by client IP and route. Standard auth operations allow 15 requests per minute; password-related operations allow 5 per minute. Redis stores counters when reachable; otherwise counters are local to the API process and reset on restart.
 
-An account without a valid tenant ID in its claims receives an empty list from the current workspace service.
+## Email configuration
 
-### Create a workspace
+Set RESEND_API_KEY to enable Resend delivery, and EMAIL_FROM to a verified sender. Without a provider key in Development, verification/reset/invitation preview links are written to API logs. Provider setup is described in the Setup Guide.
 
-#### `POST /api/v1/workspaces`
+## Error handling
 
-Requires a valid bearer token and the `Owner` or `Admin` role.
-
-Request:
-
-~~~http
-POST /api/v1/workspaces
-Authorization: Bearer YOUR_ACCESS_TOKEN
-Content-Type: application/json
-~~~
-
-~~~json
-{
-  "name": "Operations"
-}
-~~~
-
-Validation:
-- `name` is required.
-- `name` must be no longer than 120 characters.
-- Leading and trailing whitespace is trimmed.
-- Workspace names are unique within a tenant at the database index level.
-
-Successful response (`201 Created`):
-
-~~~json
-{
-  "id": "00000000-0000-0000-0000-000000000000",
-  "name": "Operations",
-  "createdAt": "2026-12-18T12:00:00+00:00"
-}
-~~~
-
-Possible responses:
-- `201 Created` — workspace created.
-- `400 Bad Request` — name missing or too long.
-- `401 Unauthorized` — token missing, invalid, or expired.
-- `403 Forbidden` — authenticated user does not have the `Owner` or `Admin` role.
-- `500 Internal Server Error` — unexpected failure.
-
-The API currently does not implement workspace detail, update, or delete endpoints.
-
-## cURL examples
-
-Register:
-
-~~~bash
-curl -X POST http://localhost:8080/api/v1/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"tenantName":"Acme Studio","fullName":"Alex Morgan","email":"alex@example.com","password":"a-long-local-password"}'
-~~~
-
-After copying the returned `accessToken` into an environment variable, call the protected routes:
-
-~~~bash
-export TOKEN='paste-the-returned-access-token'
-curl http://localhost:8080/api/v1/me \
-  -H "Authorization: Bearer $TOKEN"
-
-curl http://localhost:8080/api/v1/workspaces \
-  -H "Authorization: Bearer $TOKEN"
-
-curl -X POST http://localhost:8080/api/v1/workspaces \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"Operations"}'
-~~~
-
-PowerShell users can set the token with:
-
-~~~powershell
-$env:TOKEN = "paste-the-returned-access-token"
-Invoke-RestMethod -Uri "http://localhost:8080/api/v1/me" -Headers @{ Authorization = "Bearer $env:TOKEN" }
-~~~
-
-## Swagger UI
-
-When the API is running with `ASPNETCORE_ENVIRONMENT=Development`, open:
-
-http://localhost:8080/swagger
-
-Swagger is not enabled by the current API configuration outside Development.
-
-## Error handling notes
-
-Unexpected API errors are returned as a generic `application/problem+json` response. Detailed exception messages are intentionally not returned to the caller.
-
-The current implementation does not yet provide a consistent, documented error schema for every validation and persistence failure. For example, a duplicate workspace name can currently surface as a database constraint error rather than a tailored conflict response. Standardized error mapping is a follow-up implementation task.
+Unexpected failures return generic application/problem+json responses. Validation uses 400, authentication 401, role policy 403, missing tenant-scoped resources 404, and duplicate workspace names 409.

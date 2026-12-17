@@ -1,124 +1,70 @@
 # Enterprise SaaS Platform
 
 [![CI](https://github.com/umarhabib-cr/enterprise-saas-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/umarhabib-cr/enterprise-saas-platform/actions/workflows/ci.yml)
-![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)
-![React](https://img.shields.io/badge/React-19-149ECA)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1)
-![License](https://img.shields.io/badge/License-MIT-green)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4) ![React](https://img.shields.io/badge/React-19-149ECA) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1)
 
-A full-stack, multi-tenant SaaS starter built with **ASP.NET Core 10**, **C#**, **React 19**, **TypeScript**, and **PostgreSQL**. It demonstrates organization registration, JWT-based authentication, tenant-scoped workspace management, role-based authorization, a responsive dashboard, and a Docker-based local development environment.
+A full-stack, multi-tenant SaaS workspace platform built with ASP.NET Core 10, C#, React 19, TypeScript, PostgreSQL, and Redis. It includes organization onboarding, email verification, password recovery, rotating refresh tokens, tenant-scoped member and workspace administration, audit history, rate limiting, and a responsive dashboard.
 
-The dashboard currently uses the **Northstar** product identity.
-
-> **Project status:** Core portfolio scope is implemented. This repository is an extensible starter/prototype, not a production-certified SaaS product. Read [Current Scope and Roadmap](docs/ROADMAP.md) before treating any planned capability as available.
-
-## Contents
-
-- [What it does](#what-it-does)
-- [Features](#features)
-- [Technology stack](#technology-stack)
-- [Architecture](#architecture)
-- [Quick start](#quick-start)
-- [How to use the application](#how-to-use-the-application)
-- [API overview](#api-overview)
-- [Repository structure](#repository-structure)
-- [Development and CI](#development-and-ci)
-- [Security notes](#security-notes)
-- [Documentation](#documentation)
-- [License](#license)
+> **Status:** Core SaaS workflows are implemented. Production operation still requires provider credentials, deployment controls, expanded integration/end-to-end testing, and the hardening listed in the roadmap.
 
 ## What it does
 
-The application gives an organization a place to register, sign in, and manage workspaces within its own tenant boundary.
-
-A new registration creates:
-1. An organization (tenant).
-2. The first user account for that organization.
-3. An account with the `Owner` role.
-4. A signed JWT access token that the frontend uses for authenticated API requests.
-
-After signing in, the user can view their organization identity and tenant ID, see the workspaces belonging to that tenant, and create a new workspace when their role permits it.
+An organization can register and verify its first Owner account, sign in, manage workspaces, invite teammates, and review activity. The API derives tenant context from verified JWT claims and scopes organization/member/workspace operations to that tenant.
 
 ## Features
 
-### Authentication and identity
-- Organization registration with name, full name, email, and password.
-- Email normalization to lowercase before account lookup/storage.
-- Password hashing with ASP.NET Core Identity's `PasswordHasher<User>`.
-- Password minimum length of 12 characters during registration.
-- JWT access tokens signed with HMAC SHA-256.
-- One-hour token lifetime with issuer, audience, signature, and expiry validation.
-- Authenticated identity endpoint at `/api/v1/me`.
-
-### Multi-tenancy and authorization
-- Tenant, user, and workspace data models.
-- Tenant identity is read from the validated JWT `tenant_id` claim rather than a tenant ID supplied by the browser.
-- Workspace queries are scoped to the authenticated tenant.
-- Workspace creation requires the `Owner` or `Admin` role.
-- Database uniqueness constraints for user email and tenant/workspace name pairs.
-
-### Dashboard
-- Responsive, dark-themed React + TypeScript interface.
-- Sign-in and organization registration forms.
-- API health status indicator.
-- Organization and account summary.
-- Workspace list, empty state, and workspace creation form.
-- Session-scoped token storage using browser `sessionStorage`.
-- Sign-out action.
-
-### Developer experience
-- ASP.NET Core API and Vite development server.
-- PostgreSQL and Redis services defined in Docker Compose.
-- API health check and Development-only Swagger UI.
-- GitHub Actions workflow for API restore/build/tests, frontend build, and Docker Compose configuration validation.
+- Organization registration and first Owner account.
+- ASP.NET Core password hashing and email verification.
+- Resend-verification and password-reset flows with hashed, expiring, single-use tokens.
+- One-hour JWT access tokens and 30-day hashed refresh tokens with rotation and logout revocation.
+- Password reset revokes active refresh sessions.
+- Redis-backed authentication rate-limit counters with an in-process fallback.
+- Tenant-scoped organization settings, member listing, invitations, roles, and removal.
+- Tenant-scoped workspace list/detail/create/update/delete.
+- Tenant audit history.
+- Responsive React dashboard with auth lifecycle and admin screens.
+- PostgreSQL persistence and EF Core migration.
+- Docker Compose stack for PostgreSQL, Redis, API, and frontend.
+- Swagger in Development and a database health endpoint.
 
 ## Technology stack
 
-| Area | Technology |
+| Layer | Technology |
 |---|---|
-| Backend | C#, ASP.NET Core 10 Minimal APIs |
+| API | C#, ASP.NET Core 10 Minimal APIs |
 | Authentication | JWT Bearer, ASP.NET Core PasswordHasher |
-| Data access | Entity Framework Core 10 |
-| Database | PostgreSQL 17, Npgsql provider |
-| Frontend | React 19, TypeScript 5.8 |
-| Frontend tooling | Vite 6 |
-| UI styling | Custom responsive CSS |
-| Cache infrastructure | Redis 7 service in Compose (not yet connected to application code) |
-| Containers | Docker, Docker Compose |
-| CI | GitHub Actions |
-| API documentation | Swagger / OpenAPI in Development |
+| Persistence | Entity Framework Core 10, Npgsql |
+| Database | PostgreSQL 17 |
+| Frontend | React 19, TypeScript 5.8, Vite 6 |
+| Rate limiting | Redis 7 with in-process fallback |
+| Email | Resend HTTP API (optional provider configuration) |
+| Containers / CI | Docker Compose, GitHub Actions |
 
 ## Architecture
 
 ~~~mermaid
 flowchart LR
-    Browser["React + TypeScript dashboard"] -->|"HTTP + Bearer JWT"| API["ASP.NET Core 10 API"]
+    Browser["React + TypeScript dashboard"] -->|"JSON + JWT"| API["ASP.NET Core API"]
     API --> Auth["AuthService"]
-    API --> Tenant["TenantContext"]
+    API --> Tenant["TenantService"]
     API --> Workspace["WorkspaceService"]
+    Auth --> Email["Resend / Development preview"]
     Auth --> DB[("PostgreSQL")]
+    Tenant --> DB
     Workspace --> DB
-    API --> Health["/health"]
-    Redis[("Redis service")] -. "provisioned; integration pending" .-> API
+    API --> Redis[("Redis rate-limit counters")]
 ~~~
-
-The API owns authentication, authorization, tenant resolution, validation, and persistence. The frontend does not choose the tenant for workspace operations; the API derives it from the authenticated token.
 
 ## Quick start
 
-The quickest way to run the complete local development stack is Docker Compose.
-
-**Requirements**
-- Docker Desktop (or Docker Engine) with the Docker Compose v2 plugin.
-- Git.
+Requirements: Git and Docker Desktop (or Docker Engine with Compose v2).
 
 ~~~bash
 git clone https://github.com/umarhabib-cr/enterprise-saas-platform.git
 cd enterprise-saas-platform
 ~~~
 
-Copy the example environment file and edit the local secrets:
+Create the environment file.
 
 **Windows PowerShell**
 ~~~powershell
@@ -132,56 +78,55 @@ cp .env.example .env
 nano .env
 ~~~
 
-Set a unique `POSTGRES_PASSWORD` and a `JWT_SIGNING_KEY` containing at least 32 bytes. Generate a strong local signing key with:
+Set a unique PostgreSQL password and generate a JWT key:
 
 ~~~bash
 openssl rand -hex 32
 ~~~
 
-Put the generated value in `.env` as `JWT_SIGNING_KEY`, then start the application:
+Put the generated value in JWT_SIGNING_KEY inside .env, then start:
 
 ~~~bash
 docker compose up --build
 ~~~
 
-Open these local URLs:
+Open the dashboard at http://localhost:5173, API at http://localhost:8080, health at http://localhost:8080/health, and Development Swagger at http://localhost:8080/swagger.
 
-| Service | URL |
-|---|---|
-| Web dashboard | http://localhost:5173 |
-| API root | http://localhost:8080 |
-| API health check | http://localhost:8080/health |
-| Swagger UI (Development only) | http://localhost:8080/swagger |
+Without a RESEND_API_KEY, Development writes verification, password-reset, and invitation preview links to API logs. For real email delivery, configure Resend and a verified sender; see the [Setup Guide](docs/SETUP.md).
 
-For background mode, use `docker compose up --build -d`. Follow logs with `docker compose logs -f` and stop the stack with `docker compose down`.
+## First-use flow
 
-See the complete [Setup Guide](docs/SETUP.md) for environment variables, manual setup, Windows instructions, and troubleshooting.
-
-## How to use the application
-
-1. Open the dashboard at http://localhost:5173.
-2. Select **Create organization**.
-3. Enter an organization name, your name, email, and a password of at least 12 characters.
-4. Submit the form. The first account is created with the `Owner` role.
-5. The dashboard loads your tenant-scoped workspace list.
-6. Enter a workspace name and choose **Create workspace**.
-7. Sign out when finished. The browser session token is removed.
-
-To return later, sign in with the same email and password. Registration emails are not sent by the current implementation; email verification and password recovery are future work.
+1. Create an organization with your name, email, and a password of at least 12 characters.
+2. Open the verification link in the email or the local API logs.
+3. Sign in with the verified account.
+4. Create, rename, or delete workspaces.
+5. Invite team members and manage permitted roles.
+6. Review recent activity.
+7. Sign out to revoke the refresh token.
 
 ## API overview
 
-| Method | Endpoint | Authentication | Purpose |
+| Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| `POST` | `/api/v1/auth/register` | Public | Create an organization and its first Owner account |
-| `POST` | `/api/v1/auth/login` | Public | Authenticate and receive a JWT |
-| `GET` | `/api/v1/me` | Bearer token | Return the current user and tenant claims |
-| `GET` | `/api/v1/workspaces` | Bearer token | List workspaces for the current tenant |
-| `POST` | `/api/v1/workspaces` | Owner or Admin | Create a workspace in the current tenant |
-| `GET` | `/health` | Public | Check API and database health |
-| `GET` | `/` | Public | Return API name and version |
+| POST | /api/v1/auth/register | Public | Register tenant and first Owner |
+| POST | /api/v1/auth/verify-email | Public | Verify email |
+| POST | /api/v1/auth/resend-verification | Public | Resend verification |
+| POST | /api/v1/auth/login | Public | Create session |
+| POST | /api/v1/auth/refresh | Refresh token | Rotate refresh token |
+| POST | /api/v1/auth/logout | Refresh token | Revoke refresh token |
+| POST | /api/v1/auth/password/forgot | Public | Request password reset |
+| POST | /api/v1/auth/password/reset | Public | Reset password |
+| POST | /api/v1/auth/invitations/accept | Public | Accept invitation |
+| GET | /api/v1/me | Authenticated | Current identity |
+| GET/PATCH | /api/v1/tenant | Authenticated / Owner | View or rename organization |
+| GET | /api/v1/tenant/members | Owner/Admin | List members |
+| POST | /api/v1/tenant/invitations | Owner/Admin | Invite teammate |
+| PUT/DELETE | /api/v1/tenant/members/{id} | Owner | Manage member access |
+| GET | /api/v1/tenant/audit | Owner/Admin | Activity history |
+| GET/POST/PUT/DELETE | /api/v1/workspaces | Authenticated / Owner/Admin for writes | Workspace CRUD |
+| GET | /health | Public | API and database health |
 
-Payloads, response examples, validation rules, and error cases are documented in the [API Reference](docs/API_REFERENCE.md).
+See [API Reference](docs/API_REFERENCE.md) for payloads, status codes, and cURL examples.
 
 ## Repository structure
 
@@ -189,60 +134,36 @@ Payloads, response examples, validation rules, and error cases are documented in
 .
 ├── .github/workflows/ci.yml
 ├── docs/
-│   ├── API_REFERENCE.md
-│   ├── ARCHITECTURE.md
-│   ├── DEVELOPMENT.md
-│   ├── ROADMAP.md
-│   └── SETUP.md
-├── src/
-│   ├── api/
-│   │   ├── Data/
-│   │   ├── Models/
-│   │   ├── Security/
-│   │   ├── Services/
-│   │   └── Program.cs
-│   └── web/src/
+├── src/api/
+│   ├── Data/
+│   ├── Migrations/
+│   ├── Models/
+│   ├── Security/
+│   ├── Services/
+│   └── Program.cs
+├── src/web/src/
 ├── tests/api.tests/
 ├── .env.example
 ├── Dockerfile
 ├── docker-compose.yml
-├── Directory.Build.props
-├── global.json
 └── README.md
 ~~~
 
-## Development and CI
+## Security and production notes
 
-The GitHub Actions workflow currently runs three jobs:
-
-- **API:** restore dependencies, build in Release configuration, and run the .NET test project.
-- **Web:** install npm dependencies and run the TypeScript/Vite production build.
-- **Compose:** validate the Docker Compose configuration using the example environment file.
-
-The API test project currently contains workspace-service unit tests using EF Core's InMemory provider. The workflow does not currently run browser end-to-end tests, frontend unit tests, or a live multi-container integration test. The Compose job checks configuration syntax; it does not boot the services.
-
-See the [Development Guide](docs/DEVELOPMENT.md) for local commands and CI details.
-
-## Security notes
-
-This repository includes basic security controls, but it is not ready to expose as a production service without further work. In particular:
-- Use HTTPS and managed secrets in any deployed environment.
-- Replace Development-only `EnsureCreated` schema creation with reviewed EF Core migrations.
-- Add login rate limiting, account lockout or abuse controls, email verification, password reset, and refresh-token rotation/revocation.
-- Add audit logging, monitoring, backups, and a security review.
-- The frontend stores the access token in `sessionStorage`; protect the UI against cross-site scripting and review the token storage strategy for the intended deployment.
-- Redis is currently provisioned by Compose but is not used by the API for caching, distributed state, or rate limiting.
-
-More detail is in [Architecture](docs/ARCHITECTURE.md) and [Roadmap](docs/ROADMAP.md).
+- Refresh tokens are hashed in storage; access JWTs remain valid until their one-hour expiry.
+- Verification, reset, and invitation links are single-use and expire.
+- Redis rate limits are distributed when Redis is reachable; the fallback is per-process.
+- Development email previews write links to logs. Do not expose that mode in production.
+- Configure Resend, HTTPS, managed secrets, backups, monitoring, and a production deployment strategy before going live.
+- Full PostgreSQL/API/browser security testing and an independent security review are still required.
 
 ## Documentation
 
-- [Setup Guide](docs/SETUP.md) — prerequisites, Docker setup, manual setup, configuration, and troubleshooting.
-- [API Reference](docs/API_REFERENCE.md) — routes, JSON examples, status codes, and authentication.
-- [Architecture](docs/ARCHITECTURE.md) — request flow, tenancy model, data model, and security design.
-- [Development Guide](docs/DEVELOPMENT.md) — build, test, CI, and contribution workflow.
-- [Roadmap and Current Scope](docs/ROADMAP.md) — what is implemented and what remains.
+- [Setup Guide](docs/SETUP.md)
+- [API Reference](docs/API_REFERENCE.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Development Guide](docs/DEVELOPMENT.md)
+- [Current Scope and Roadmap](docs/ROADMAP.md)
 
-## License
-
-This project is licensed under the [MIT License](LICENSE).
+MIT License — see LICENSE.

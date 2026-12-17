@@ -1,10 +1,61 @@
 using EnterpriseSaaS.Api.Models;
 using Microsoft.EntityFrameworkCore;
+
 namespace EnterpriseSaaS.Api.Data;
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options) {
- public DbSet<Tenant> Tenants => Set<Tenant>(); public DbSet<User> Users => Set<User>(); public DbSet<Workspace> Workspaces => Set<Workspace>();
- protected override void OnModelCreating(ModelBuilder modelBuilder) {
- var tenant=modelBuilder.Entity<Tenant>(); tenant.HasKey(x=>x.Id); tenant.Property(x=>x.Name).HasMaxLength(120).IsRequired();
- var user=modelBuilder.Entity<User>(); user.HasKey(x=>x.Id); user.Property(x=>x.Email).HasMaxLength(254).IsRequired(); user.Property(x=>x.FullName).HasMaxLength(120).IsRequired(); user.Property(x=>x.PasswordHash).IsRequired(); user.Property(x=>x.Role).HasMaxLength(30).IsRequired(); user.HasIndex(x=>x.Email).IsUnique(); user.HasOne(x=>x.Tenant).WithMany(x=>x.Users).HasForeignKey(x=>x.TenantId).OnDelete(DeleteBehavior.Cascade);
- var workspace=modelBuilder.Entity<Workspace>(); workspace.HasKey(x=>x.Id); workspace.Property(x=>x.Name).HasMaxLength(120).IsRequired(); workspace.Property(x=>x.CreatedAt).IsRequired(); workspace.HasIndex(x=>new{x.TenantId,x.Name}).IsUnique(); }
+
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<Tenant> Tenants => Set<Tenant>();
+    public DbSet<User> Users => Set<User>();
+    public DbSet<Workspace> Workspaces => Set<Workspace>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<TenantInvitation> TenantInvitations => Set<TenantInvitation>();
+    public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        var tenant = modelBuilder.Entity<Tenant>();
+        tenant.HasKey(x => x.Id);
+        tenant.Property(x => x.Name).HasMaxLength(120).IsRequired();
+
+        var user = modelBuilder.Entity<User>();
+        user.HasKey(x => x.Id);
+        user.Property(x => x.Email).HasMaxLength(254).IsRequired();
+        user.Property(x => x.FullName).HasMaxLength(120).IsRequired();
+        user.Property(x => x.PasswordHash).IsRequired();
+        user.Property(x => x.Role).HasMaxLength(30).IsRequired();
+        user.Property(x => x.EmailVerificationTokenHash).HasMaxLength(128);
+        user.Property(x => x.PasswordResetTokenHash).HasMaxLength(128);
+        user.HasIndex(x => x.Email).IsUnique();
+        user.HasOne(x => x.Tenant).WithMany(x => x.Users).HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+
+        var workspace = modelBuilder.Entity<Workspace>();
+        workspace.HasKey(x => x.Id);
+        workspace.Property(x => x.Name).HasMaxLength(120).IsRequired();
+        workspace.Property(x => x.CreatedAt).IsRequired();
+        workspace.HasIndex(x => new { x.TenantId, x.Name }).IsUnique();
+
+        var refreshToken = modelBuilder.Entity<RefreshToken>();
+        refreshToken.HasKey(x => x.Id);
+        refreshToken.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
+        refreshToken.HasIndex(x => x.TokenHash).IsUnique();
+        refreshToken.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+
+        var invitation = modelBuilder.Entity<TenantInvitation>();
+        invitation.HasKey(x => x.Id);
+        invitation.Property(x => x.Email).HasMaxLength(254).IsRequired();
+        invitation.Property(x => x.Role).HasMaxLength(30).IsRequired();
+        invitation.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
+        invitation.HasIndex(x => x.TokenHash).IsUnique();
+        invitation.HasIndex(x => new { x.TenantId, x.Email });
+        invitation.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+
+        var audit = modelBuilder.Entity<AuditEvent>();
+        audit.HasKey(x => x.Id);
+        audit.Property(x => x.Action).HasMaxLength(100).IsRequired();
+        audit.Property(x => x.EntityType).HasMaxLength(100).IsRequired();
+        audit.Property(x => x.EntityId).HasMaxLength(100);
+        audit.Property(x => x.Details).HasMaxLength(2000);
+        audit.HasIndex(x => new { x.TenantId, x.CreatedAt });
+    }
 }

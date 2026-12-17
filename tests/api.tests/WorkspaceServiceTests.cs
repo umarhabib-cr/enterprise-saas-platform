@@ -63,6 +63,49 @@ public sealed class WorkspaceServiceTests
         Assert.Equal("Operations", stored.Name);
     }
 
+    [Fact]
+    public async Task GetWorkspaceAsync_DoesNotReturnAnotherTenantsWorkspace()
+    {
+        var tenantId = Guid.NewGuid();
+        await using var db = CreateDb();
+        var other = new EnterpriseSaaS.Api.Models.Workspace { TenantId = Guid.NewGuid(), Name = "Private" };
+        db.Workspaces.Add(other);
+        await db.SaveChangesAsync();
+
+        var service = new WorkspaceService(db, new FakeTenantContext(tenantId));
+
+        Assert.Null(await service.GetWorkspaceAsync(other.Id, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task UpdateWorkspaceAsync_OnlyUpdatesCurrentTenantsWorkspace()
+    {
+        var tenantId = Guid.NewGuid();
+        await using var db = CreateDb();
+        var workspace = new EnterpriseSaaS.Api.Models.Workspace { TenantId = tenantId, Name = "Before" };
+        db.Workspaces.Add(workspace);
+        await db.SaveChangesAsync();
+        var service = new WorkspaceService(db, new FakeTenantContext(tenantId));
+
+        var updated = await service.UpdateWorkspaceAsync(workspace.Id, "After", CancellationToken.None);
+
+        Assert.Equal("After", updated?.Name);
+        Assert.Equal("After", (await db.Workspaces.SingleAsync()).Name);
+    }
+
+    [Fact]
+    public async Task DeleteWorkspaceAsync_DoesNotDeleteAnotherTenantsWorkspace()
+    {
+        await using var db = CreateDb();
+        var workspace = new EnterpriseSaaS.Api.Models.Workspace { TenantId = Guid.NewGuid(), Name = "Private" };
+        db.Workspaces.Add(workspace);
+        await db.SaveChangesAsync();
+        var service = new WorkspaceService(db, new FakeTenantContext(Guid.NewGuid()));
+
+        Assert.False(await service.DeleteWorkspaceAsync(workspace.Id, CancellationToken.None));
+        Assert.Single(await db.Workspaces.ToListAsync());
+    }
+
     private static AppDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
@@ -74,5 +117,7 @@ public sealed class WorkspaceServiceTests
     private sealed class FakeTenantContext(Guid tenantId) : ITenantContext
     {
         public Guid TenantId { get; } = tenantId;
+        public Guid UserId { get; } = Guid.NewGuid();
+        public string Role { get; } = "Owner";
     }
 }
